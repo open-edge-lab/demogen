@@ -140,7 +140,53 @@ def bundle(
     print(f"demo: {sizes['paths']['demo']}  ({sizes['demo']['raw']} B, "
           f"gzip {sizes['demo']['gzip']} B)")
     print(f"html: {sizes['paths']['html']}  ({sizes['html']['raw']} B)")
-    print(f"player core gzip: {sizes['player_core_gz']} B (budget 12288 B)")
+    print(f"player core gzip: {sizes['player_core_gz']} B (budget 14336 B)")
+
+
+@app.command()
+def poster(
+    file: Path = typer.Argument(..., exists=True, readable=True, help=".glsl | timeline.json | .demo"),
+    at: float = typer.Option(0.0, "--time", help="Time in seconds (default 0: the first frame the player draws)"),
+    width: int = typer.Option(1280),
+    height: int = typer.Option(720),
+    fmt: str = typer.Option("webp", "--format", help="webp | jpg | png"),
+    quality: int = typer.Option(80, help="WebP/JPEG quality (1-100)"),
+    gpu: str = typer.Option("swiftshader", help="hardware | swiftshader"),
+    out: Path = typer.Option(Path("out"), help="Output folder"),
+) -> None:
+    """Render the frame a web embed shows first as a light image, for <demogen-player poster="...">."""
+    from .browser.harness import Harness
+    from .engine import CompileFailed
+    from .poster import render_poster, validate_poster_args
+    from .project.store import slugify
+
+    try:
+        validate_poster_args(width, height, fmt, quality)
+    except ValueError as e:
+        print(f"Error: {e}")
+        raise typer.Exit(2) from None
+    payload = payload_from_file(file, 120.0)
+    duration = float(payload["meta"]["duration_s"])
+    if not 0.0 <= at <= duration:
+        print(f"Error: --time must be between 0 and {duration:g} s (the length of the demo)")
+        raise typer.Exit(2)
+    channel = "chromium" if gpu == "hardware" else None
+    with Harness(gpu=gpu, headless=True, channel=channel) as h:  # type: ignore[arg-type]
+        try:
+            data = render_poster(h, payload, t=at, width=width, height=height, fmt=fmt, quality=quality)
+        except CompileFailed as e:
+            print("Compile errors:")
+            for err in e.errors:
+                print(err[:2000])
+            raise typer.Exit(1) from None
+    name = slugify(str(payload["meta"].get("title") or file.stem))
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{name}.poster.{fmt}"
+    path.write_bytes(data)
+    print(f"poster: {path}  ({width}x{height}, t={at:g}s, {len(data) / 1024:.1f} KB)")
+    if at > 0:
+        print("  note: the player starts from 0 s, so the switch from this frame to the live one is a visible cut")
+    print(f'  <demogen-player src="{name}.demo" poster="{path.name}"></demogen-player>')
 
 
 @app.command()

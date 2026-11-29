@@ -42,7 +42,7 @@ if missing and starts it; it works the same on Windows, macOS and Linux). At the
 status, today's and this month's LLM spending against the caps, the models of each role, the detected GPU
 and leftover processes. Entries: generate (real LLM or `--fake`, with music and a per-run spending cap),
 resume, plan, revise, music, report, open, preview; examples (main demo in realtime, the cat demo, play, inspect,
-still: one image up to 8K of a modern example, bundle, web pages);
+still: one image up to 8K of a modern example, poster: the first frame for a web embed, bundle, web pages);
 setup, doctor, LLM config, spending caps, tests, calibrate; show and close demogen processes. Each entry
 is tagged `[GPU]` (realtime rendering: choppy without a GPU), `[CPU]` (same speed with or without a GPU)
 or `[CPU+]` (runs on CPU alone; a GPU speeds up the checks). With `--action` the questions take their
@@ -160,13 +160,16 @@ uv run demogen probe examples/timeline.json --gpu swiftshader
 uv run demogen calibrate --gpu hardware           # ms of the 4 example shaders (informational)
 uv run demogen still examples/shaders/terrain.glsl --gpu hardware --width 7680 --height 4320 --spp 16
                                                   # experimental: one high-resolution PNG (tiles + sub-pixel samples)
+uv run demogen poster examples/edge_field.timeline.json   # the first frame as a light WebP for <demogen-player poster>
 ```
 
 Ready-made examples in `examples/web/` open with a double click, for instance `whisker-hunt.html`
 (an orange pixel-art cat hunting a moth; also the `cats` menu entry), `penguin.html` and
 `edge-horizon.html` (a live shader as the background of a website hero: dotted grid, icy planet drawn
 as a blueprint, network pulses, 128 s seamless loop, paused off screen; also the `horizon` menu entry);
-see `examples/web/README.md`. Its companion `examples/edge_blueprint.timeline.json` is the background of
+see `examples/web/README.md`. `edge-field.html` is the web-embed example: the same dotted grid as a hero
+background that answers the pointer and the scroll, with a poster, a pause off screen and fps/DPR caps (see
+"Websites" below). The companion of edge horizon, `examples/edge_blueprint.timeline.json`, is the background of
 the rest of the page: the technical-drawing dot grid with a "+" every 5 dots, breathing in slow waves
 (fixed behind the sections, 30 fps, 1.5 KB gzip). `dead-channel.html` is an 80s test card on a CRT
 that gets hacked: block glitches and hex dumps, then a hijacked broadcast (neon city, a terminal, the
@@ -184,6 +187,87 @@ off for now, like the CI), publishes it on GitHub Pages. `player/dist/` stays ou
 *`whisker-hunt.html`: retro profile (320×180, scaled up without smoothing) and the control bar of the
 standalone page. The picture at the top is `edge-horizon.html` full screen.*
 
+### Websites: the player as a page animation
+
+The player is a 13.4 KB gzip library with a `<demogen-player>` tag (`docs/player-web-library.md`). Four
+attributes and two shader inputs make it behave like a page element rather than a demo:
+
+```html
+<demogen-player src="hero.demo" poster="hero.poster.webp" fps="30" max-dpr="1.5" aria-hidden="true"
+                style="position:absolute; inset:0; pointer-events:none"></demogen-player>
+<script src="demogen-player.min.js"></script>
+```
+
+- **Poster**: an image shown at once, faded out when the player draws its first frame, kept when WebGL2 is
+  missing. `uv run demogen poster <timeline.json>` renders it as the frame the player draws first (WebP,
+  usually 10–60 KB), so the switch does not show; also the `poster` menu entry and `bundle` with `poster: true`
+  over MCP.
+- **Pauses when unseen**: off screen or in a hidden tab it draws nothing and its clock stops; it starts again
+  where it was. Music that is playing keeps playing. `keep-playing` turns this off.
+- **Pointer and scroll in the shader**: `uMouse` (position in pixels, over the canvas, pressed; smoothed) and
+  `uScroll` (passage of the canvas through the viewport, page scrolled, scroll speed), read from the window,
+  so a background under the content with `pointer-events:none` still gets them. Previews, gates and posters
+  use rest values, so a scene must be complete without the pointer.
+- **Frame rate and pixel density**: `fps` and `max-dpr`, also changed while it plays.
+
+Example: `examples/web/edge-field.html` (the badge in the corner shows when the player draws and when it is
+paused).
+
+#### Pros and cons compared with CSS, SVG, Lottie/Rive, Canvas 2D, Three.js and video
+
+Where it wins:
+
+- **Weight.** Player 13.4 KB gzip plus a payload of 1.7–7.5 KB gzip for the examples (and an optional
+  10–60 KB poster). A video loop for a hero weighs hundreds of KB to a few MB, Lottie is about 60 KB gzip of
+  library before its JSON, Three.js about 150 KB gzip before any model. Nothing more is downloaded after
+  loading.
+- **Sharp at any size.** Every pixel is computed live: no compression artefacts on retina or 4K screens, loops
+  without the seam of a video, detail that grows with the resolution (`fbmPx`, `detailFade`).
+- **Effects out of reach for CSS and Canvas 2D**: raymarching, SDF shapes, noise fields, bloom, all on the GPU.
+- **Answers the page**: pointer halos and hover effects, scroll-linked parallax and speed effects, written in the
+  shader, with no animation code in the page.
+- **Easy on the device**: no work while unseen, `fps` and `max-dpr` caps, adaptive quality down to 1/4 of the
+  resolution when the GPU is slow.
+- **Fast first paint and a fallback**: the poster covers fetch and shader compilation, and stays without WebGL2.
+- **On the beat**: `uBeat`, `uBar`, `uBeatPhase` and a soundtrack synthesized on the GPU from the same payload.
+- **Checked before it ships**: WCAG 2.3.1 flash limit measured by the gates, flashes lowered with
+  `prefers-reduced-motion`, NaN/black/flicker/perf gates.
+- **Made from a prompt**: the LLM writes the shader and the gates measure it, or an agent does it over MCP: a
+  custom visual without a motion designer or a shader artist.
+
+Where it loses:
+
+- **The GPU works on every frame while it is visible.** A full-screen fragment shader computes every pixel; a
+  CSS `transform`/`opacity` animation is almost free. The caps help, but a heavy scene still costs battery on a
+  low-end phone.
+- **It is a picture, not the DOM.** Text drawn in the shader cannot be selected, indexed or read by a screen
+  reader, and the shader does not animate buttons, layout or page transitions: CSS and the Web Animations API
+  remain the tools for interface motion.
+- **One WebGL context per player.** Browsers cap the active contexts (Chrome: 16 per page): one large
+  background works, a grid of twenty cards each with its own player does not.
+- **No memory between frames.** The shader sees levels (where the pointer is, whether it is pressed), not
+  events: trails or a ripple for every click are beyond what it can do.
+- **Interaction is not measured.** Gates, previews and posters see the rest state: pointer and scroll effects
+  must be checked by hand in the page.
+- **The poster is one more file** to regenerate when the shader changes (the edge-field test catches a stale
+  one), and it lines up with the live frame only at the same aspect ratio or with a shader measured from the
+  centre.
+- **Art direction**: no keyframe timeline for a designer as in After Effects or Rive; exact logos and brand
+  type in SDF are laborious.
+- **Reduced motion and pause controls are up to the page**: the player lowers flashes but keeps moving; a still
+  frame with `prefers-reduced-motion` takes a few lines (see `edge-horizon.html`), and so does a pause button
+  for WCAG 2.2.2.
+- **The player grew**: from 12.0 to 13.4 KB gzip with these four features (the size gate is now 14 KB).
+
+| Need | Tool |
+|---|---|
+| Hover, micro-interactions, interface transitions, layout | CSS / Web Animations API |
+| Illustrations animated by a designer (icons, onboarding) | Lottie / Rive / SVG |
+| Charts, a few particles, simple 2D games | Canvas 2D |
+| 3D with models, textures and assets | Three.js |
+| Real footage | Video |
+| **Generative heroes and backgrounds, ambient loops, visuals on the beat that answer pointer and scroll, in a few KB** | **demogen** |
+
 ### MCP server: an external agent writes the demo
 
 `demogen mcp` turns demogen into a pure engine: an agent (Claude Code, Claude Desktop, any MCP client)
@@ -199,7 +283,7 @@ No LLM runs on the demogen side, so there are no keys and no spending.
 | `render_still` | one high-resolution image (tiles + sub-pixel samples, bloom, image gates): preview and a 1:1 crop |
 | `inspect` | the gates of the pipeline: NaN, black, flicker, loop seam, WCAG flashes, perf, size |
 | `verify_math` | the math oracle: verified formulas (SDF, Lipschitz, period, easing) become GLSL |
-| `bundle` | `.demo` payload + standalone `.html` |
+| `bundle` | `.demo` payload + standalone `.html` (+ the first frame as a WebP poster with `poster: true`) |
 
 ```bash
 uv run demogen mcp --root <project folder> [--gpu hardware|swiftshader]   # stdio
@@ -260,8 +344,8 @@ Tutta l'app è in un menu nello stile del pannello di generazione (`demogen/menu
 e lo avvia; funziona uguale su Windows, macOS e Linux). In alto: stato di venv e player, spesa LLM di oggi e del
 mese sui tetti, modelli dei ruoli, GPU rilevata, processi rimasti aperti. Voci: generate (LLM reale o
 `--fake`, con musica e tetto di spesa del run), resume, plan, revise, music, report, open, preview; esempi (demo
-principale in tempo reale, demo dei gatti, play, inspect, still: un'immagine fino all'8K di un esempio modern, bundle,
-pagine web); setup, doctor, config LLM, spending caps,
+principale in tempo reale, demo dei gatti, play, inspect, still: un'immagine fino all'8K di un esempio modern, poster: il
+primo frame per un embed web, bundle, pagine web); setup, doctor, config LLM, spending caps,
 test, calibrate; mostra e chiudi i processi di demogen. Ogni voce ha l'etichetta `[GPU]` (rendering in
 tempo reale: senza GPU va a scatti), `[CPU]` (stessa velocità con o senza GPU) o `[CPU+]` (va anche
 solo su CPU; la GPU accelera i controlli). Con `--action` le domande prendono il default e le conferme
@@ -380,14 +464,17 @@ uv run demogen probe examples/timeline.json --gpu swiftshader
 uv run demogen calibrate --gpu hardware           # ms dei 4 shader di esempio (informativo)
 uv run demogen still examples/shaders/terrain.glsl --gpu hardware --width 7680 --height 4320 --spp 16
                                                   # sperimentale: un PNG ad alta risoluzione (tile + campioni sub-pixel)
+uv run demogen poster examples/edge_field.timeline.json   # il primo frame come WebP leggero per <demogen-player poster>
 ```
 
 Esempi pronti in `examples/web/`, da aprire con un doppio click: per esempio `whisker-hunt.html`
 (un gatto arancione in pixel art caccia una falena; anche la voce `cats` del menu), `penguin.html` e
 `edge-horizon.html` (uno shader vivo come sfondo della hero di un sito: griglia di puntini, pianeta
 ghiacciato disegnato come un progetto, impulsi di rete, loop di 128 s senza giunture, in pausa fuori
-schermo; anche la voce `horizon` del menu); vedi `examples/web/README.md`. La sua compagna
-`examples/edge_blueprint.timeline.json` è lo sfondo del resto della pagina: la griglia di puntini da
+schermo; anche la voce `horizon` del menu); vedi `examples/web/README.md`. `edge-field.html` è l'esempio
+dell'embed web: la stessa griglia di puntini come sfondo di una hero che risponde al puntatore e allo scroll,
+con poster, pausa fuori schermo e tetti di fps e DPR (vedi "Siti web" più sotto). La compagna di edge horizon,
+`examples/edge_blueprint.timeline.json`, è lo sfondo del resto della pagina: la griglia di puntini da
 disegno tecnico con un "+" ogni 5 puntini, che respira a onde lente (fissa dietro le sezioni, 30 fps,
 1,5 KB gzip). `dead-channel.html` è un monoscopio anni '80 su un tubo CRT che viene bucato da un
 hacker: blocchi corrotti e dump esadecimali, poi la trasmissione dirottata (città al neon, un terminale,
@@ -406,6 +493,87 @@ ora è spento, come la CI), lo pubblica su GitHub Pages. `player/dist/` resta fu
 *`whisker-hunt.html`: profilo retro (320×180, ingrandito senza sfumature) e la barra dei controlli della
 pagina autonoma. L'immagine in cima è `edge-horizon.html` a tutto schermo.*
 
+### Siti web: il player come animazione di pagina
+
+Il player è una libreria da 13,4 KB gzip con un tag `<demogen-player>` (`docs/player-web-library.md`). Quattro
+attributi e due ingressi degli shader lo fanno comportare da elemento della pagina invece che da demo:
+
+```html
+<demogen-player src="hero.demo" poster="hero.poster.webp" fps="30" max-dpr="1.5" aria-hidden="true"
+                style="position:absolute; inset:0; pointer-events:none"></demogen-player>
+<script src="demogen-player.min.js"></script>
+```
+
+- **Poster**: un'immagine mostrata subito, tolta con una dissolvenza quando il player disegna il primo frame,
+  lasciata al suo posto se manca WebGL2. `uv run demogen poster <timeline.json>` la rende come il frame che il
+  player disegna per primo (WebP, di solito 10–60 KB), quindi il passaggio non si vede; anche la voce `poster`
+  del menu e `bundle` con `poster: true` via MCP.
+- **Pausa quando non si vede**: fuori dallo schermo o con la scheda nascosta non disegna niente e il suo tempo
+  si ferma; riparte da dove era. La musica che sta suonando continua. `keep-playing` la disattiva.
+- **Puntatore e scroll nello shader**: `uMouse` (posizione in pixel, sopra il canvas, premuto; levigati) e
+  `uScroll` (passaggio del canvas nella finestra, pagina scorsa, velocità dello scroll), letti dalla finestra,
+  quindi li riceve anche uno sfondo sotto ai contenuti con `pointer-events:none`. Anteprime, gate e poster
+  usano i valori di riposo: la scena deve essere completa senza puntatore.
+- **Frame al secondo e densità di pixel**: `fps` e `max-dpr`, che si cambiano anche mentre suona.
+
+Esempio: `examples/web/edge-field.html` (l'etichetta nell'angolo dice quando il player disegna e quando è
+fermo).
+
+#### Pro e contro rispetto a CSS, SVG, Lottie/Rive, Canvas 2D, Three.js e video
+
+Dove vince:
+
+- **Peso.** Player da 13,4 KB gzip più un payload da 1,7–7,5 KB gzip negli esempi (e un poster facoltativo da
+  10–60 KB). Un video in loop per una hero pesa da centinaia di KB a qualche MB, Lottie circa 60 KB gzip di sola
+  libreria prima del suo JSON, Three.js circa 150 KB gzip prima di qualsiasi modello. Dopo il caricamento non si
+  scarica più niente.
+- **Nitido a qualsiasi dimensione.** Ogni pixel è calcolato al momento: niente compressione sugli schermi retina
+  o 4K, loop senza lo stacco del video, dettaglio che cresce con la risoluzione (`fbmPx`, `detailFade`).
+- **Effetti fuori portata per CSS e Canvas 2D**: raymarching, forme SDF, campi di rumore, bloom, tutto sulla GPU.
+- **Risponde alla pagina**: aloni sotto il puntatore ed effetti al passaggio, parallasse ed effetti legati allo
+  scroll, scritti nello shader, senza codice di animazione nella pagina.
+- **Leggero sul dispositivo**: nessun lavoro quando non si vede, tetti `fps` e `max-dpr`, qualità adattiva fino a
+  1/4 della risoluzione quando la GPU è lenta.
+- **Primo frame veloce e un ripiego**: il poster copre fetch e compilazione degli shader, e resta senza WebGL2.
+- **A tempo di musica**: `uBeat`, `uBar`, `uBeatPhase` e una colonna sonora sintetizzata sulla GPU dallo stesso
+  payload.
+- **Controllato prima di uscire**: limite dei flash WCAG 2.3.1 misurato dai gate, flash abbassati con
+  `prefers-reduced-motion`, gate NaN/nero/flicker/perf.
+- **Fatto da un prompt**: l'LLM scrive lo shader e i gate lo misurano, oppure lo fa un agente via MCP: un visual su
+  misura senza motion designer né shader artist.
+
+Dove perde:
+
+- **La GPU lavora a ogni frame finché si vede.** Uno shader a tutto schermo calcola ogni pixel; un'animazione CSS
+  su `transform`/`opacity` costa quasi zero. I tetti aiutano, ma una scena pesante su un telefono economico
+  consuma comunque batteria.
+- **È un'immagine, non DOM.** Il testo disegnato nello shader non si seleziona, non viene indicizzato e gli screen
+  reader non lo leggono, e lo shader non anima bottoni, layout o transizioni di pagina: per il movimento
+  dell'interfaccia restano CSS e la Web Animations API.
+- **Un contesto WebGL per player.** I browser limitano i contesti attivi (Chrome: 16 per pagina): uno sfondo
+  grande va bene, una griglia di venti card ognuna col suo player no.
+- **Nessuna memoria tra un frame e l'altro.** Lo shader vede livelli (dove sta il puntatore, se è premuto), non
+  eventi: scie o un'onda per ogni clic sono fuori dalla sua portata.
+- **L'interazione non si misura.** Gate, anteprime e poster vedono lo stato di riposo: gli effetti di puntatore e
+  scroll vanno controllati a mano nella pagina.
+- **Il poster è un file in più** da rigenerare quando cambia lo shader (il test di edge field se ne accorge), e
+  combacia con il frame dal vivo solo alle stesse proporzioni o con uno shader misurato dal centro.
+- **Direzione artistica**: nessuna timeline a keyframe per un designer come in After Effects o Rive; loghi esatti e
+  caratteri del marchio in SDF sono faticosi.
+- **"Riduci movimento" e controlli di pausa spettano alla pagina**: il player abbassa i flash ma continua a
+  muoversi; un fotogramma fermo con `prefers-reduced-motion` sono poche righe (vedi `edge-horizon.html`), come un
+  bottone di pausa per WCAG 2.2.2.
+- **Il player è cresciuto**: da 12,0 a 13,4 KB gzip con queste quattro funzioni (il gate di dimensione ora è 14 KB).
+
+| Esigenza | Strumento |
+|---|---|
+| Hover, micro-interazioni, transizioni dell'interfaccia, layout | CSS / Web Animations API |
+| Illustrazioni animate da un designer (icone, onboarding) | Lottie / Rive / SVG |
+| Grafici, poche particelle, giochi 2D semplici | Canvas 2D |
+| 3D con modelli, texture e asset | Three.js |
+| Riprese reali | Video |
+| **Hero e sfondi generativi, loop ambientali, visual a tempo di musica che rispondono a puntatore e scroll, in pochi KB** | **demogen** |
+
 ### Server MCP: la demo la scrive un agente esterno
 
 `demogen mcp` fa di demogen un motore puro: un agente (Claude Code, Claude Desktop, qualunque client
@@ -421,7 +589,7 @@ bundle. Dal lato di demogen non gira nessun LLM, quindi niente chiavi e niente s
 | `render_still` | un'immagine ad alta risoluzione (tile + campioni sub-pixel, bloom, gate): anteprima e ritaglio 1:1 |
 | `inspect` | i gate della pipeline: NaN, nero, sfarfallio, giunta del loop, flash WCAG, perf, dimensione |
 | `verify_math` | l'oracolo matematico: le formule verificate (SDF, Lipschitz, periodo, easing) diventano GLSL |
-| `bundle` | payload `.demo` + `.html` autonomo |
+| `bundle` | payload `.demo` + `.html` autonomo (+ il primo frame come poster WebP con `poster: true`) |
 
 ```bash
 uv run demogen mcp --root <cartella del progetto> [--gpu hardware|swiftshader]   # stdio

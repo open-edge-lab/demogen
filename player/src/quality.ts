@@ -49,6 +49,16 @@ export class QualityController {
     };
   }
 
+  get targetFps(): number {
+    return this.limits.targetFps;
+  }
+
+  /** Cambia il target (es. 30 fps per uno sfondo): il pacing riparte dal frame successivo. */
+  setTargetFps(fps: number): void {
+    this.limits = { ...this.limits, targetFps: fps };
+    this.next = -1;
+  }
+
   /** true se questo frame va renderizzato (frame pacing a target_fps, qualsiasi refresh del display).
    *  Accumulatore: a 75/90/144 Hz si resta a ~target_fps invece di scendere a metà refresh. */
   shouldRender(nowMs: number): boolean {

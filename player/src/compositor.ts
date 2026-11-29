@@ -2,6 +2,7 @@
 // (cut / crossfade / flash / fade_black), anche tra profili diversi.
 
 import { createFBO, deleteFBO, FBO, resizeFBO, bindFullscreenTriangle } from "./gl";
+import { REST_MOUSE, REST_SCROLL } from "./inputs";
 import type { CompiledProgram } from "./programs";
 import type { TimelineState, Transition } from "./timeline";
 
@@ -18,6 +19,10 @@ export interface RenderEnv {
    *  (angolo del tile + jitter sub-pixel). Assenti in realtime. */
   res?: [number, number];
   jitter?: [number, number];
+  /** Puntatore in [0,1] sull'immagine (xy, origine in basso a sinistra) + sopra/premuto, e scroll (vedi
+   *  inputs.ts). Assenti: valori di riposo (harness, immagini fisse). */
+  mouse?: readonly number[];
+  scroll?: readonly number[];
 }
 
 const PASS_VERT = `#version 300 es
@@ -138,6 +143,10 @@ export class Compositor {
     gl.uniform1f(L.uQuality, env.uQuality);
     gl.uniform1f(L.uFlashLimit, env.uFlashLimit);
     gl.uniform2f(L.uJitter, j[0], j[1]);
+    const m = env.mouse ?? REST_MOUSE; // in pixel di fragCoord, come iResolution
+    gl.uniform4f(L.uMouse, m[0] * r[0], m[1] * r[1], m[2], m[3]);
+    const s = env.scroll ?? REST_SCROLL;
+    gl.uniform3f(L.uScroll, s[0], s[1], s[2]);
     if (L.uText) gl.uniform1iv(L.uText, env.text);
     if (L.uTextLen) gl.uniform1i(L.uTextLen, env.textLen);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

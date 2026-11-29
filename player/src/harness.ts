@@ -34,8 +34,11 @@ async function load(payload: unknown): Promise<{ ok: boolean; errors: string[]; 
   try {
     const p = parsePayload(payload);
     const canvas = ensureCanvas();
-    // autoResize false: la dimensione la decide setSize (capture/profile a w×h esatti)
-    const player = new Player(canvas, p, { preserveDrawingBuffer: true, autoPlay: false, autoResize: false });
+    // autoResize false: la dimensione la decide setSize (capture/profile a w×h esatti); interactive false:
+    // uMouse/uScroll a riposo, così frame, gate e golden non dipendono da dove sta il mouse
+    const player = new Player(canvas, p, {
+      preserveDrawingBuffer: true, autoPlay: false, autoResize: false, pauseWhenHidden: false, interactive: false,
+    });
     const t0 = performance.now();
     await player.load();
     current = { player, canvas, payload: p };

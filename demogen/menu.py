@@ -811,6 +811,28 @@ def do_still(ui: Ui) -> bool:
     return ok
 
 
+POSTER_SIZES = {"720p": (1280, 720), "1080p": (1920, 1080)}
+
+
+def do_poster(ui: Ui) -> bool:
+    title("Poster: the first frame of an example as a light image for a web embed, in out/")
+    f = ui.pick("Example:", examples(shaders=True), lambda x: rel(Path(x)))
+    if f is None:
+        return False
+    note('<demogen-player poster="..."> shows it at once and fades it out when the player draws its first frame; '
+         "it stays when WebGL2 is missing")
+    note("same aspect ratio as the embed: with a different one the picture is cropped (object-fit: cover)")
+    w, h = POSTER_SIZES[ui.choice("size", list(POSTER_SIZES), "720p")]
+    fmt = ui.choice("format", ["webp", "jpg", "png"], "webp")
+    gpu = "hardware" if gpu_names() else "swiftshader"
+    ok = run_cli(["poster", rel(Path(f)), "--width", str(w), "--height", str(h), "--format", fmt,
+                  "--gpu", gpu, "--out", "out"])
+    img = newest(REPO / "out", f"*.poster.{fmt}")
+    if ok and img is not None and ui.confirm(f"Open {rel(img)}?", True):
+        open_path(img)
+    return ok
+
+
 def do_bundle(ui: Ui) -> bool:
     title("Bundle an example: .demo + standalone .html in out/")
     f = ui.pick("Example:", examples(), lambda x: rel(Path(x)))
@@ -1061,6 +1083,7 @@ ENTRIES: list[Entry] = [
     Entry("play", "GPU", "EXAMPLES", "Play an example (timeline or shader)", do_play),
     Entry("inspect", "CPU+", "EXAMPLES", "Inspect an example: metrics, checks and sheets in out/", do_inspect),
     Entry("still", "CPU+", "EXAMPLES", "Still: a high-resolution image of an example (up to 8K) in out/", do_still),
+    Entry("poster", "CPU", "EXAMPLES", "Poster: the first frame of an example for a web embed, in out/", do_poster),
     Entry("bundle", "CPU", "EXAMPLES", "Bundle an example (.demo + .html in out/)", do_bundle),
     Entry("web", "GPU", "EXAMPLES", "Web examples of the player (examples/web)", do_web),
     Entry("setup", "CPU", "SETUP & TESTS", "Setup (Chromium, npm install, player build)", do_setup),

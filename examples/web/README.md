@@ -57,9 +57,9 @@ Le pagine si possono pubblicare su GitHub Pages come sito statico (galleria; la 
   openedge.consulting (fondo slate-950, griglia di puntini al 6%, ciano #22D3EE e accenti rosa #EC4899):
   pianeta ghiacciato in basso disegnato come un progetto (meridiani, paralleli tratteggiati, rete di nodi
   con impulsi), onde di dati che accendono i puntini, alone che vira al rosa a destra. Loop di 128 s
-  senza giunture, profilo modern, payload ~3,5 KB gzip inline; la pagina mette in pausa il player quando la
-  hero esce dallo schermo o la scheda è nascosta e, con `prefers-reduced-motion: reduce`, mostra un
-  fotogramma fermo (t = 40 s). Voce `horizon` del menu.
+  senza giunture, profilo modern, payload ~3,5 KB gzip inline; il player si ferma da solo quando la hero esce
+  dallo schermo o la scheda è nascosta, e la pagina con `prefers-reduced-motion: reduce` mostra un fotogramma
+  fermo (t = 40 s). Voce `horizon` del menu.
   Sorgenti: `examples/edge_horizon.timeline.json` + `examples/edge_horizon_common.glsl` +
   `examples/shaders/edge_horizon.glsl`. Per rigenerare il payload inline:
   ```bash
@@ -75,13 +75,28 @@ Le pagine si possono pubblicare su GitHub Pages come sito statico (galleria; la 
   </section>
   <script src="/assets/demogen-player.min.js"></script>
   ```
-  con lo script di pausa/riduci movimento in fondo a `edge-horizon.html` (con `src=` il payload arriva via
-  `fetch`, quindi serve HTTP, non `file://`).
+  con lo script "riduci movimento" in fondo a `edge-horizon.html` (con `src=` il payload arriva via
+  `fetch`, quindi serve HTTP, non `file://`). La pausa fuori dallo schermo la fa il player (dal 2026-11-28):
+  uno script di pausa scritto a mano nella pagina non serve più.
   Per il resto della pagina c'è la compagna `examples/edge_blueprint.timeline.json` (stesso style): la
   griglia di puntini da disegno tecnico, con un "+" ogni 5 puntini, che respira a onde lente; 30 fps,
   ~1,5 KB gzip. Va in un `<demogen-player>` con `position:fixed; inset:0; z-index:-1` subito dentro
   `<body>`, con le sezioni sopra semitrasparenti (sul sito: `bg-slate-900/50`, le altre trasparenti) e
   senza la griglia CSS, che ora disegna lo shader; si mette in pausa finché la hero copre lo schermo.
+
+- `edge-field.html` — **"edge field"**, l'esempio dell'embed web: la griglia di puntini del sito (stesso style di
+  edge horizon) come sfondo di una hero che risponde a chi visita. Vicino al puntatore i puntini si gonfiano e
+  virano al ciano, tenendo premuto al rosa (`uMouse`); scorrendo la griglia resta indietro rispetto alla pagina
+  e si allunga un poco con la velocità (`uScroll`). Poster `edge-field.poster.webp` (il primo frame, ~12 KB)
+  finché il player non disegna, pausa fuori dallo schermo, `max-dpr="1.5"`, un bottone che mette `fps="30"` al
+  volo e un'etichetta di stato in basso a destra (live / paused / no WebGL2). Loop di 32 s, payload ~1,7 KB gzip
+  inline. Sorgenti: `examples/edge_field.timeline.json` + `examples/edge_horizon_common.glsl` +
+  `examples/shaders/edge_field.glsl`. Per rigenerare payload inline e poster:
+  ```bash
+  uv run demogen bundle examples/edge_field.timeline.json --out out/ef
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/edge-field.html'); d=p.Path('out/ef/edge-field.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"hero-bg\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run demogen poster examples/edge_field.timeline.json --out examples/web
+  ```
 
 - `dead-channel.html` — **"dead channel"**, pagina autonoma (player e payload dentro l'HTML): un
   monoscopio anni '80 originale (canale "DEMOGEN TV", nessun marchio reale) su un tubo CRT curvo, che a

@@ -33,6 +33,7 @@ from .bundle.build import build_payload, build_payload_from_sources, write_bundl
 from .engine import CompileFailed, default_config, inspect_payload, owning_timeline, payload_from_file
 from .glsl.docs import generate_api_reference
 from .glsl.treeshake import load_library, treeshake
+from .poster import poster_from_loaded
 from .still import render_still as render_still_image
 from .still import validate_still_args
 
@@ -619,9 +620,11 @@ def build_server(root: Path, gpu: str = "hardware", out: Path | None = None) -> 
         return {"results": [{"id": r.id, "status": r.status, "reason": r.reason, "glsl": r.glsl} for r in res.results]}
 
     @server.tool()
-    def bundle(path: str, name: str = "", minify: bool = True) -> dict:
+    def bundle(path: str, name: str = "", minify: bool = True, poster: bool = False) -> dict:
         """Build the demo from a timeline .json: a `.demo` payload (for `<demogen-player src=...>` or
-        the Player API) and a standalone `.html` that opens offline, under out/mcp/bundle/."""
+        the Player API) and a standalone `.html` that opens offline, under out/mcp/bundle/.
+        `poster`: also `<name>.poster.webp`, the first frame at 1280x720, for `<demogen-player poster=...>`
+        (shown until the player draws, and kept when WebGL2 is missing)."""
         p = ws.resolve(path)
         if p.suffix != ".json":
             raise ToolError("bundle takes a timeline .json")
@@ -632,14 +635,22 @@ def build_server(root: Path, gpu: str = "hardware", out: Path | None = None) -> 
             raise ToolError(f"{path}: {e}") from None
 
         def work(h) -> dict:
-            return compile_or_raise(h, payload, "(bundle)", "(bundle)")
+            res = compile_or_raise(h, payload, "(bundle)", "(bundle)")
+            if poster:
+                res = {**res, "poster": poster_from_loaded(h)}
+            return res
 
         res = renderer.run(work)
         sizes = write_bundle(payload, ws.out_dir("bundle"), name or spec.get("name", p.stem))
-        return {"demo": ws.rel(Path(sizes["paths"]["demo"])), "html": ws.rel(Path(sizes["paths"]["html"])),
-                "demo_bytes": sizes["demo"]["raw"], "demo_gzip_bytes": sizes["demo"]["gzip"],
-                "duration_s": payload["meta"]["duration_s"],
-                "compile_ms": round(float(res.get("compile_ms") or 0.0), 1)}
+        out = {"demo": ws.rel(Path(sizes["paths"]["demo"])), "html": ws.rel(Path(sizes["paths"]["html"])),
+               "demo_bytes": sizes["demo"]["raw"], "demo_gzip_bytes": sizes["demo"]["gzip"],
+               "duration_s": payload["meta"]["duration_s"],
+               "compile_ms": round(float(res.get("compile_ms") or 0.0), 1)}
+        if poster:
+            img = Path(sizes["paths"]["demo"]).with_suffix(".poster.webp")
+            img.write_bytes(res["poster"])
+            out |= {"poster": ws.rel(img), "poster_bytes": len(res["poster"])}
+        return out
 
     return server, renderer
 

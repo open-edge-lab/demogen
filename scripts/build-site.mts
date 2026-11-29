@@ -40,6 +40,10 @@ const CARDS: Card[] = [
     text: "A live shader as the background of a website hero: dotted grid, an icy planet drawn as a blueprint, network pulses.",
   },
   {
+    file: "edge-field.html", source: "edge-field.html", title: "edge field", tag: "interactive hero · 1.7 KB",
+    text: "A dotted background that answers the pointer and the scroll, with a poster, a pause off screen and fps caps.",
+  },
+  {
     file: "penguin.html", source: "penguin.html", title: "penguin walk", tag: "retro · pastel",
     text: "A pixel-art penguin waddles across the screen, stops, jumps shouting \"HI!\" and walks back.",
   },

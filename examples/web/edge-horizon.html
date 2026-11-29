@@ -82,29 +82,22 @@
   </section>
 
   <script>
-    // Il player non si ferma da solo quando non si vede: lo fa la pagina (risparmia GPU e batteria).
+    // Il player si ferma da solo quando la hero esce dallo schermo o la scheda è nascosta (e riparte quando
+    // torna visibile): la pagina gestisce solo "riduci movimento", con un fotogramma fermo scelto.
     (() => {
       const el = document.getElementById("hero-bg");
       const still = matchMedia("(prefers-reduced-motion: reduce)");
       const STILL_T = 40; // fotogramma fermo: impulsi sugli archi, nessuna onda dietro al titolo
       el.addEventListener("demogen-ready", () => {
         const player = el.player;
-        let onScreen = true;
         const update = () => {
           if (still.matches) {
             player.pause();
             player.seek(STILL_T);
-          } else if (onScreen && !document.hidden) {
-            player.play();
           } else {
-            player.pause();
+            player.play();
           }
         };
-        new IntersectionObserver((entries) => {
-          onScreen = entries[entries.length - 1].isIntersecting;
-          update();
-        }).observe(el);
-        document.addEventListener("visibilitychange", update);
         still.addEventListener("change", update);
         update();
       });

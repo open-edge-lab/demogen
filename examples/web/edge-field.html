@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>demogen · edge field (interactive hero background)</title>
+  <link rel="icon" href="data:,">
+  <!--
+    Esempio dell'embed web: un <demogen-player> come sfondo di una hero che risponde al puntatore e allo scroll
+    (uMouse/uScroll), mostra subito un poster (il primo frame, 12 KB WebP) finché il player non disegna, si ferma
+    da solo quando esce dallo schermo o la scheda è nascosta, e limita DPR e frame al secondo.
+    Sorgenti: examples/edge_field.timeline.json + examples/edge_horizon_common.glsl + examples/shaders/edge_field.glsl.
+    Payload inline e poster si rigenerano come spiegato in examples/web/README.md.
+  -->
+  <style>
+    :root { --bg: #020617; --bg2: #0f172a; --cyan: #22d3ee; --cyan-btn: #06b6d4; --pink: #ec4899;
+            --line: rgba(148, 163, 184, .3); --muted: #9ca3af; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: #fff; font: 16px/1.6 Inter, system-ui, sans-serif; }
+
+    /* La hero: il player riempie la sezione sotto ai contenuti; pointer-events: none lascia i clic al testo e
+       ai bottoni, il puntatore lo legge comunque dalla finestra. */
+    .hero { position: relative; min-height: 100vh; display: grid; place-items: center; overflow: hidden;
+            padding: 24px; background: var(--bg); }
+    .hero demogen-player { position: absolute; inset: 0; z-index: 0; display: block; pointer-events: none; }
+    .hero .content { position: relative; z-index: 1; text-align: center; max-width: 860px; }
+    .hero h1 { margin: 0; font-size: clamp(40px, 6.5vw, 72px); line-height: 1.05; letter-spacing: -.03em; font-weight: 600; }
+    .hero p { margin: 16px 0 32px; font-size: clamp(18px, 2.2vw, 26px); color: #d1d5db; font-weight: 300; }
+    .btn { display: inline-block; padding: 12px 26px; border-radius: 8px; font-weight: 600; text-decoration: none;
+           margin: 0 6px 12px; border: 1px solid var(--line); color: #fff; background: rgba(2, 6, 23, .4);
+           font: inherit; cursor: pointer; }
+    .btn.primary { background: var(--cyan-btn); border-color: var(--cyan-btn); box-shadow: 0 8px 24px rgba(6, 182, 212, .25); }
+    .btn[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
+
+    /* Stato del player, sempre in vista: dice quando disegna e quando è fermo fuori dallo schermo. */
+    #state { position: fixed; right: 16px; bottom: 16px; z-index: 10; padding: 8px 14px; border-radius: 999px;
+             font: 13px/1.2 "IBM Plex Mono", ui-monospace, monospace; background: rgba(15, 23, 42, .9);
+             border: 1px solid var(--line); color: #cbd5e1; }
+    #state b { color: var(--cyan); font-weight: 600; }
+    #state.off b { color: var(--pink); }
+
+    section.next { background: var(--bg2); padding: 96px clamp(16px, 7vw, 108px); min-height: 120vh; }
+    .label { font: 12px/1 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase;
+             color: rgba(148, 163, 184, .6); }
+    .next h2 { font-size: 36px; margin: 12px 0 16px; letter-spacing: -.02em; }
+    .next p, .next li { color: var(--muted); max-width: 760px; }
+    .next code { font: 14px "IBM Plex Mono", ui-monospace, monospace; color: var(--cyan); }
+    pre { background: #020617; border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow: auto;
+          max-width: 860px; color: #e2e8f0; font: 13px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+  </style>
+  <!-- IIFE classic: funziona anche da file:// -->
+  <script src="../../player/dist/demogen-player.min.js"></script>
+</head>
+<body>
+  <section class="hero">
+    <demogen-player id="hero-bg" poster="edge-field.poster.webp" max-dpr="1.5" aria-hidden="true">
+      <script type="application/json">{"format":"demogen/1","meta":{"title":"edge-field","duration_s":32.0,"loop":true,"bpm":120.0,"beats_per_bar":4},"timeline":{"bpm":120.0,"beats_per_bar":4,"scenes":[{"id":"field","start_bar":0.0,"bars":16.0,"transition_in":"cut","transition_bars":0.0}]},"common":"float bayer4(vec2 px){\nint x=int(mod(px.x,4.));\nint y=int(mod(px.y,4.));\nint i=x+y*4;\nconst int m[16]=int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);\nreturn(float(m[i])+.5)/16.;\n}\nfloat detailFade(float wavePx){\nreturn clamp(wavePx*.5-1.,0.,1.);\n}\nfloat hash21(vec2 p){\nuint h=floatBitsToUint(p.x)*2146503469u^floatBitsToUint(p.y)*1804288421u;\nh=((h>>16u)^h)*1103515245u;\nh=(h>>15u)^h;\nreturn float(h>>8u)*(1./16777216.);\n}\nvec3 retroQuantize(vec3 col,const vec3 pal[16],int n,vec2 px){\nfloat d=bayer4(px)-.5;\nvec3 c=col+d*(1./float(n));\nint best=0;\nfloat bd=1e9;\nfor(int i=0;i<16;i++){\nif(i>=n)break;\nvec3 diff=c-pal[i];\nfloat dd=dot(diff,diff);\nif(dd<bd){bd=dd;best=i;}\n}\nreturn pal[best];\n}\nfloat wrapTime(float t,float period){\nreturn t-period*floor(t/period);\n}\nfloat loopT(float t,float period){\nreturn wrapTime(t,period)/period;\n}\nvec3 retroFinalize(vec3 col,vec2 uv,vec2 fragCoord,const vec3 pal[16],int n){\nvec3 q=retroQuantize(clamp(col,0.,1.),pal,n,fragCoord);\nfloat d=distance(uv,vec2(.5));\nreturn q*(1.-.25*smoothstep(.45,.9,d));\n}\nconst vec3 OE_BG=vec3(2.,6.,23.)/255.;\nconst vec3 OE_SLATE900=vec3(15.,23.,42.)/255.;\nconst vec3 OE_SLATE800=vec3(30.,41.,59.)/255.;\nconst vec3 OE_SLATE400=vec3(148.,163.,184.)/255.;\nconst vec3 OE_CYAN300=vec3(103.,232.,249.)/255.;\nconst vec3 OE_CYAN=vec3(34.,211.,238.)/255.;\nconst vec3 OE_CYAN500=vec3(6.,182.,212.)/255.;\nconst vec3 OE_SKY=vec3(14.,165.,233.)/255.;\nconst vec3 OE_PINK=vec3(236.,72.,153.)/255.;\nconst vec3 OE_PINK400=vec3(244.,114.,182.)/255.;\nconst vec3 PALETTE[16]=vec3[16](\nOE_BG,OE_SLATE900,OE_SLATE800,\nvec3(51.,65.,85.)/255.,\nvec3(71.,85.,105.)/255.,\nOE_SLATE400,\nvec3(203.,213.,225.)/255.,\nvec3(22.,78.,99.)/255.,\nvec3(14.,116.,144.)/255.,\nOE_CYAN500,OE_CYAN,OE_CYAN300,OE_SKY,OE_PINK,OE_PINK400,\nvec3(1.)\n);\nconst int PALETTE_N=16;\nvec3 finalize(vec3 col,vec2 uv){\n#ifdef PROFILE_RETRO\nreturn retroFinalize(col,uv,gl_FragCoord.xy,PALETTE,PALETTE_N);\n#else\nfloat d=hash21(gl_FragCoord.xy)-.5;\nreturn clamp(col+d/255.,0.,1.);\n#endif\n}\n","scenes":{"field":"const float EF_PERIOD=32.;\nconst float EF_TAU=6.28318530718;\nconst float EF_REF_H=900.;\nconst float EF_STEP=28.;\nconst float EF_HALO=170.;\nconst float EF_PARALLAX=.35;\nfloat efBreath(vec2 u,float P){\nfloat a=dot(u,vec2(.857,.514))*.0058-EF_TAU*P;\nfloat b=dot(u,vec2(-.371,.928))*.0083+EF_TAU*2.*P;\nfloat w=.5+.25*sin(a)+.25*sin(b);\nreturn w*w;\n}\nvoid mainImage(out vec4 fragColor,in vec2 fragCoord){\nvec2 res=iResolution.xy;\nfloat pu=EF_REF_H/res.y;\nvec2 c=(fragCoord-.5*res)*pu;\nfloat P=loopT(iTime,EF_PERIOD);\nfloat lag=EF_PARALLAX*EF_REF_H*uScroll.y;\nvec2 g=c+vec2(0.,lag);\nvec2 id=floor(g/EF_STEP);\nvec2 cg=(id+.5)*EF_STEP;\nvec2 cc=cg-vec2(0.,lag);\nvec2 mp=(uMouse.xy-.5*res)*pu;\nvec2 dm=cc-mp;\nfloat near=uMouse.z*exp(-dot(dm,dm)/(EF_HALO*EF_HALO));\nfloat hot=near*(1.+.5*uMouse.w);\nfloat br=efBreath(cg,P);\nfloat r=.9+.6*br+2.*hot;\nvec2 d=g-cg;\nd.y/=1.+.12*min(abs(uScroll.z),4.);\nfloat cov=1.-smoothstep(r-.5*pu,r+.5*pu,length(d));\nfloat fade=detailFade(EF_STEP/pu);\ncov=mix(3.14159265*r*r/(EF_STEP*EF_STEP),cov,fade);\nvec3 ink=mix(vec3(1.),OE_CYAN300,.8*br);\nink=mix(ink,mix(OE_CYAN,OE_PINK400,uMouse.w),clamp(hot,0.,1.));\nfloat alpha=clamp(.08+.26*br+.5*hot,0.,1.);\nvec3 col=mix(OE_BG,ink,cov*alpha);\nvec2 dp=c-mp;\ncol+=OE_SKY*.04*uMouse.z*exp(-dot(dp,dp)/(2.*EF_HALO*EF_HALO));\nfragColor=vec4(finalize(col,fragCoord/res),1.);\n}\n"},"render":{"profile":"modern"},"text":null,"post":{},"quality":{"target_fps":60,"min_scale":0.5}}</script>
+    </demogen-player>
+    <script>
+      // Con "riduci movimento" il player non parte: resta il primo fotogramma.
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        document.getElementById("hero-bg").setAttribute("autoplay", "none");
+      }
+    </script>
+    <div class="content">
+      <h1>Edge Field</h1>
+      <p>A live WebGL background that answers: move the pointer, press, scroll</p>
+      <button class="btn primary" id="fps30" aria-pressed="false" type="button">Cap at 30 fps</button>
+      <a class="btn" href="#how">How it works</a>
+    </div>
+  </section>
+
+  <div id="state" role="status" aria-live="polite"><b>loading</b></div>
+
+  <section class="next" id="how">
+    <div class="label">// How it works</div>
+    <h2>One shader, four page-friendly switches</h2>
+    <ul>
+      <li><b>Poster.</b> The first frame as a 12 KB WebP is on screen at once and fades out when the player draws;
+        it stays if WebGL2 is missing. <code>uv run demogen poster examples/edge_field.timeline.json</code></li>
+      <li><b>Pauses when unseen.</b> Scroll down: the badge turns to <i>paused</i> as soon as the hero leaves the
+        screen, and the GPU does nothing until it comes back (same for a hidden tab).</li>
+      <li><b>Pointer and scroll.</b> <code>uMouse</code> and <code>uScroll</code> reach the shader even through
+        the text on top: the dots swell under the pointer, turn pink while pressed, and the grid lags behind the
+        page as you scroll.</li>
+      <li><b>Frame rate and pixel density caps.</b> <code>max-dpr="1.5"</code> here; the button above sets
+        <code>fps="30"</code> live. Both can change at any time.</li>
+    </ul>
+    <pre>&lt;demogen-player src="edge-field.demo" poster="edge-field.poster.webp" max-dpr="1.5" fps="30"
+                aria-hidden="true"&gt;&lt;/demogen-player&gt;
+&lt;script src="demogen-player.min.js"&gt;&lt;/script&gt;</pre>
+    <p>The whole background is a 1.7 KB gzip payload plus the 13.4 KB player: no video, no image sequence.
+      Sources: <code>examples/edge_field.timeline.json</code>, <code>examples/edge_horizon_common.glsl</code>,
+      <code>examples/shaders/edge_field.glsl</code>.</p>
+  </section>
+
+  <script>
+    (() => {
+      const el = document.getElementById("hero-bg");
+      const state = document.getElementById("state");
+      const btn = document.getElementById("fps30");
+      btn.addEventListener("click", () => {
+        const on = btn.getAttribute("aria-pressed") !== "true";
+        btn.setAttribute("aria-pressed", String(on));
+        if (on) el.setAttribute("fps", "30");
+        else el.removeAttribute("fps");
+      });
+      const show = () => {
+        const p = el.player;
+        if (el.hasAttribute("data-error")) {
+          state.className = "off";
+          state.innerHTML = "<b>no WebGL2</b> · showing the poster";
+          return;
+        }
+        if (!p) return;
+        const c = el.querySelector("canvas");
+        const size = c ? `${c.width}×${c.height}` : "";
+        if (p.suspended) {
+          state.className = "off";
+          state.innerHTML = "<b>paused</b> · off screen, the GPU is idle";
+        } else if (!p.isPlaying) {
+          state.className = "off";
+          state.innerHTML = "<b>still</b> · reduced motion";
+        } else {
+          state.className = "";
+          state.innerHTML = `<b>live</b> · ${p.targetFps} fps cap · ${size} px (max DPR ${p.maxDpr})`;
+        }
+      };
+      setInterval(show, 250);
+    })();
+  </script>
+</body>
+</html>

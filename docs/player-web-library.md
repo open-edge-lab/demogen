@@ -26,10 +26,13 @@ bundler basta `import { Player } from "@demogen/player"`.
 
 - `src` — URL di un payload `.demo` (JSON, tipicamente 2–12 KB gzip).
 - inline: senza `src`, legge `<script type="application/json">` dentro il tag.
-- attributi: `autoplay` (default on, `autoplay="none"` per disattivarlo), `loop`.
-- eventi: `demogen-ready` a player pronto; `demogen-error` (in `detail` l'errore, anche HTTP non 2xx)
-  con l'attributo `data-error` sul tag. Spostare il tag nel DOM non crea un secondo player; rimuoverlo
-  annulla il fetch in corso e libera tutto (`dispose`).
+- attributi: `autoplay` (default on, `autoplay="none"` per disattivarlo), `loop` (presente = loop continuo,
+  anche se il payload non lo chiede), `poster`, `fps`, `max-dpr`, `keep-playing` (vedi sotto). `fps`, `max-dpr`
+  e `loop` si possono cambiare anche a player avviato.
+- eventi: `demogen-ready` a player pronto; `demogen-first-frame` al primo frame disegnato;
+  `demogen-error` (in `detail` l'errore, anche HTTP non 2xx) con l'attributo `data-error` sul tag.
+  Spostare il tag nel DOM non crea un secondo player; rimuoverlo annulla il fetch in corso e libera tutto
+  (`dispose`).
 
 ## Uso 2 — API programmatica
 
@@ -54,8 +57,12 @@ Opzioni di `new Player(canvas, payload, opts)`:
 | `audioContext` | — | un `AudioContext` già creato e sbloccato **nel gesto utente** (click): senza, l'audio parte al primo click/tasto successivo |
 | `flashLimit` | `1` | limite fotosensibilità (0..1) per `beatFlash` e le transizioni flash; il player lo abbassa comunque sotto soglia WCAG se i beat superano 3/s o con `prefers-reduced-motion` |
 | `volume` / `muted` | `1` / `false` | volume iniziale della musica (0..1) e mute |
+| `targetFps` | `quality.target_fps` del payload, se no 60 | frame al secondo (1..240): pacing e budget della qualità adattiva; per uno sfondo ne bastano 30 |
+| `maxDpr` | `2` | tetto del devicePixelRatio per il buffer del canvas (0.25..4): 1 = pixel CSS |
+| `pauseWhenHidden` | `true` | si ferma quando il canvas è fuori dallo schermo o la scheda è nascosta e riparte da lì quando torna visibile; con la musica udibile continua a suonare (senza disegnare) |
+| `interactive` | `true` | puntatore e scroll della pagina in `uMouse`/`uScroll`; i listener ci sono solo se una scena li legge |
 | `preserveDrawingBuffer` | `false` | serve solo per catturare frame con `toDataURL` |
-| `onReady` / `onError` / `onQualityChange` | — | callback |
+| `onReady` / `onError` / `onQualityChange` / `onFirstFrame` | — | callback (`onFirstFrame`: una volta, al primo frame sul canvas) |
 
 `pause()` conserva la posizione (con l'audio attivo, quella del clock audio); `play()` riprende da lì.
 `stop()` mette in pausa e torna all'inizio (a schermo resta il primo frame). `setLoop(on)` attiva o
@@ -63,7 +70,9 @@ disattiva il loop continuo anche durante la riproduzione (l'audio riparte dalla 
 `loop` e `ended` dicono lo stato. In loop il tempo (video e audio) è modulo durata; senza loop la demo
 si ferma alla fine e `play()` riparte da capo. `seek(t)` in pausa ridisegna subito il frame.
 `volume` (0..1) e `muted` si leggono e si impostano anche durante la riproduzione (rampa di 15 ms, niente
-click); `hasAudio` dice se la demo ha una colonna sonora.
+click); `hasAudio` dice se la demo ha una colonna sonora. `targetFps` e `maxDpr` si cambiano al volo (un valore
+non valido torna al default). `suspended` è `true` mentre il player è fermo perché non si vede: `isPlaying`
+resta `true` (per chi lo guida è in riproduzione) e una `pause()` voluta in quel momento resta tale.
 
 La pagina `.html` del bundle ha una barra di controlli (Start/Pausa, Stop, Loop on/off, posizione
 cliccabile, tempo e, se c'è musica, mute e volume salvati in `localStorage`) che si nasconde mentre la
@@ -72,6 +81,43 @@ demo va e ricompare muovendo il mouse; tasti: spazio, S (stop), L (loop), M (mut
 fissa, mantengono le proporzioni con bande nere invece di essere stirate. `dispose()` libera
 programmi, FBO, listener,
 `ResizeObserver` e audio (chiude l'`AudioContext` solo se l'ha creato il player).
+
+## Sfondi e animazioni di pagina
+
+Le quattro cose che servono a un'animazione dentro un sito, tutte sul tag:
+
+```html
+<demogen-player src="hero.demo" poster="hero.poster.webp" fps="30" max-dpr="1.5" aria-hidden="true"
+                style="position:absolute; inset:0; pointer-events:none"></demogen-player>
+```
+
+- **Poster** (`poster="..."`): un'immagine sopra al canvas, mostrata subito (prima del fetch e della
+  compilazione degli shader) e tolta con una dissolvenza di 400 ms al primo frame. Se WebGL2 manca o lo shader
+  non compila resta al suo posto: è anche il ripiego. Si fa con
+  `uv run demogen poster <timeline.json|.glsl|.demo> [--width 1280 --height 720] [--format webp|jpg|png]`
+  (`out/<nome>.poster.webp`, di solito 10–60 KB; voce `poster` del menu; strumento MCP `bundle` con
+  `poster: true`): è il frame che il player disegna al tempo 0 a quella dimensione, quindi il passaggio non si
+  vede. Due avvertenze: con `object-fit: cover` un poster di altre proporzioni viene ritagliato, e combacia con il
+  frame dal vivo solo se lo shader misura dal centro e in altezza (come chiede il contratto); con `--time` > 0
+  il passaggio diventa un taglio visibile, perché il player parte da 0.
+- **Pausa quando non si vede**: `IntersectionObserver` sul canvas e `visibilitychange`; fermo vuol dire nessun
+  frame e nessun lavoro della GPU, con il tempo della demo congelato. `keep-playing` la disattiva.
+- **Puntatore e scroll** negli shader:
+  `uniform vec4 uMouse` — xy = puntatore in pixel di `fragCoord` (origine in basso a sinistra, levigato in
+  ~80 ms; fuori dal canvas anche oltre i bordi), z = 1 col puntatore sopra il canvas, w = 1 premuto (z e w
+  sfumano in ~0,2/0,1 s); al tocco il puntatore c'è solo col dito giù.
+  `uniform vec3 uScroll` — x = passaggio del canvas nella finestra (0 = il bordo alto entra dal fondo,
+  1 = il bordo basso esce in cima), y = pagina scorsa in altezze della finestra, z = velocità di scroll in
+  altezze/s (levigata, positiva scendendo).
+  I listener stanno sulla finestra, non sul canvas: uno sfondo sotto ai contenuti con `pointer-events:none`
+  riceve lo stesso il puntatore. Nell'harness (anteprime, gate, golden, poster) restano ai valori di riposo,
+  `uMouse = (centro, 0, 0)` e `uScroll = (0.5, 0, 0)`: la scena deve essere completa così, il puntatore aggiunge.
+  Nel profilo retro le coordinate sono quelle dell'immagine 320×180 (bande nere escluse).
+- **Frame al secondo e densità di pixel**: `fps` (default `quality.target_fps` del payload) e `max-dpr`
+  (default 2). Su uno schermo retina a 2× un canvas a tutta pagina costa 4 volte i pixel di `max-dpr="1"`.
+
+Esempio completo: `examples/web/edge-field.html` (puntini che rispondono a puntatore e scroll, poster da 12 KB,
+etichetta di stato che mostra quando il player disegna).
 
 ## Embed 8bit stile sito (zero banda)
 
@@ -84,7 +130,7 @@ Per mostrarlo nel tuo sito copia solo due file: `demogen-player.esm.js` e il
 
 | Export | Note |
 | --- | --- |
-| `Player` | `new Player(canvas, payload, opts)`; `load/play/pause/stop/seek/setLoop/dispose`, `isPlaying`, `loop`, `ended`, `volume`, `muted`, `hasAudio`, `currentTime()`, `gl`, `durationS` |
+| `Player` | `new Player(canvas, payload, opts)`; `load/play/pause/stop/seek/setLoop/dispose`, `isPlaying`, `suspended`, `loop`, `ended`, `volume`, `muted`, `hasAudio`, `targetFps`, `maxDpr`, `currentTime()`, `gl`, `durationS` |
 | `DemogenPlayerElement` | custom element `<demogen-player>` (auto-registrato se c'è DOM) |
 | `parsePayload` / `textToUniform` / `textByteLength` | validazione payload `.demo` (max 1 MB, bpm/bars > 0); testo scroller in byte UTF-8 (max 256) |
 | `PlaybackClock` | clock puro play/pause/seek/loop (usato dal player, testabile senza DOM) |

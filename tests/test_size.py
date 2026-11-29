@@ -1,4 +1,7 @@
-"""Gate dimensione: player core ≤ 12 KB min+gzip (CI)."""
+"""Gate dimensione: player core ≤ 14 KB min+gzip (CI).
+
+12 KB fino al 2026-11-28; poi +1,7 KB per l'embed web (pausa fuori schermo, uMouse/uScroll, poster,
+fps e DPR massimi)."""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ from pathlib import Path
 import pytest
 
 DIST = Path(__file__).resolve().parents[1] / "player" / "dist" / "demogen-player.min.js"
-BUDGET = 12 * 1024
+BUDGET = 14 * 1024
 
 
 @pytest.mark.skipif(not DIST.exists(), reason="dist missing: run npm run build first")

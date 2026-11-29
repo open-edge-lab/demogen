@@ -44,6 +44,8 @@ uniform float uBar;
 uniform float uQuality;
 uniform float uFlashLimit;
 uniform vec2  uJitter;
+uniform vec4  uMouse;
+uniform vec3  uScroll;
 ${opts.withText ? "uniform highp int uText[64];\nuniform int uTextLen;\n" : ""}
 #define BPM ${opts.bpm.toFixed(4)}
 ${opts.retro ? "#define PROFILE_RETRO\n" : ""}
@@ -84,6 +86,8 @@ const UNIFORMS = [
   "uQuality",
   "uFlashLimit",
   "uJitter",
+  "uMouse",
+  "uScroll",
   "uText",
   "uTextLen",
 ];

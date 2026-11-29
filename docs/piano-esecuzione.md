@@ -86,7 +86,7 @@ Nota: la Fase 3 (livello LLM) è quasi indipendente dal player e può essere svi
 - Harness completo (`load`, `capture`, `lumaSequence`, `profile`, `renderAudio`, `info`) + `session.py`, `harness.py`, `serve.py`, `perf_lane.py`.
 - Libreria GLSL §7 (video + `retro/`) con golden render via harness e test numerici su GPU.
 - CLI: `demogen play shader.glsl --bpm 120 [--profile retro]`, `demogen bundle` base (shader + timeline JSON → `.demo` + `.html`).
-- CI: limite dimensione player core (≤ 12 KB min+gzip), test unit, golden render su SwiftShader.
+- CI: limite dimensione player core (≤ 12 KB min+gzip; 14 KB dal 2026-11-28 con l'embed web), test unit, golden render su SwiftShader.
 
 **Verifiche [VERIFICARE]**: precisione codifica audio 16 bit (in Fase 2), `outputLatency` browser, comportamento ANGLE→D3D su Windows (bench manuale in Fase 7).
 

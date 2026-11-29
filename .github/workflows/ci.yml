@@ -21,12 +21,12 @@ jobs:
       - run: uv run playwright install --with-deps chromium
       - run: uv run ruff check .
       - run: uv run pytest -q
-      - name: size gate player core (≤ 12 KB gzip)
+      - name: size gate player core (≤ 14 KB gzip)
         run: |
           uv run python -c "
           import gzip, pathlib
           b = pathlib.Path('player/dist/demogen-player.min.js').read_bytes()
           g = len(gzip.compress(b, 9))
-          assert g <= 12*1024, f'player core {g} B gzip > 12288 B'
+          assert g <= 14*1024, f'player core {g} B gzip > 14336 B'
           print('player core gzip:', g, 'B')
           "

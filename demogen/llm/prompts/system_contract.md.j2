@@ -27,6 +27,10 @@ uniform float uBar;           // bars (float)
 uniform float uQuality;       // 0 = min, 1 = full (continuous)
 uniform float uFlashLimit;    // 1 = normal, < 1 with reduce-flashes
 uniform vec2  uJitter;        // already added to fragCoord by the player: never use it
+uniform vec4  uMouse;         // web embeds: xy = pointer in fragCoord pixels (smoothed), z = 1 while over the canvas,
+                              // w = 1 while pressed (z, w fade in/out); rest: (iResolution.xy / 2, 0, 0)
+uniform vec3  uScroll;        // web embeds: x = 0..1 passage of the canvas through the viewport, y = page scrolled
+                              // in viewport heights, z = scroll speed (viewport heights/s, + = down); rest: (0.5, 0, 0)
 #define BPM {{ bpm }}
 #define PROFILE_RETRO         // only for retro-profile scenes
 ```
@@ -36,7 +40,11 @@ If the payload has `text`: `uniform highp int uText[64]; uniform int uTextLen;` 
 ## Hard rules (GLSL ES 3.00)
 
 - Float literals ALWAYS with a decimal point (`1.0`, not `1`). No implicit int→float conversion.
-- Not available: `iMouse`, `iDate`, `iChannel*`, `iFrame`, `iTimeDelta`, any texture.
+- Not available: `iMouse` (use `uMouse`), `iDate`, `iChannel*`, `iFrame`, `iTimeDelta`, any texture.
+- `uMouse` / `uScroll` only when the brief asks for interaction (a website background). Previews, gates and stills
+  render with the rest values: the scene must be complete there; pointer and scroll only add to it (weight pointer
+  effects by `uMouse.z` so they fade in), never reveal the main content. Distances from the pointer in image units
+  (`(fragCoord - uMouse.xy) / iResolution.y`).
 - Hash only from the library (integer hash; never `fract(sin(...))`).
 - Every loop has a constant bound and a quality-scaled early exit:
   `int n = qSteps(MAX_STEPS); for (int i = 0; i < MAX_STEPS; i++) { if (i >= n) break; ... }`
