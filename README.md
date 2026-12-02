@@ -175,6 +175,9 @@ the rest of the page: the technical-drawing dot grid with a "+" every 5 dots, br
 that gets hacked: block glitches and hex dumps, then a hijacked broadcast (neon city, a terminal, the
 intruder's face) and the slow return, 85 s seamless loop, flash gate at 2/s; its first scene rendered
 with `demogen still` at 8K shows the phosphor stripes and the zone plates that 1080p cannot resolve.
+`komorebi.html` is leaf shadows on a plaster wall at golden hour, and the shader does not invent their motion:
+`scripts/komorebi_sim.py` simulates the wind, the branches and every leaf (seeded, periodic, about 20 s) and
+bakes the result into a data block that the scene reads (below).
 `play` and `inspect` on a single shader of a timeline use that timeline's common code, text, style and data.
 
 **Data for a scene.** A timeline can carry a block of numbers computed offline:
@@ -489,7 +492,10 @@ disegno tecnico con un "+" ogni 5 puntini, che respira a onde lente (fissa dietr
 hacker: blocchi corrotti e dump esadecimali, poi la trasmissione dirottata (città al neon, un terminale,
 il volto dell'intruso) e il ritorno lento, loop di 85 s senza giunture, gate flash a 2/s; la sua prima
 scena resa con `demogen still` in 8K mostra le strisce dei fosfori e i zone plate che a 1080p non si
-vedono. `play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
+vedono. `komorebi.html` sono ombre di foglie su un muro d'intonaco in luce di golden hour, e il loro moto non lo
+inventa lo shader: `scripts/komorebi_sim.py` simula il vento, i rami e ogni foglia (con un seed, in un periodo
+che si chiude, circa 20 s) e cuoce il risultato in un blocco dati che la scena legge (più sotto).
+`play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
 timeline.
 
 **Dati per una scena.** Una timeline può portare un blocco di numeri calcolati prima:

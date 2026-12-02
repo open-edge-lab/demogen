@@ -36,6 +36,10 @@ const CARDS: Card[] = [
     text: "An orange pixel-art cat wakes up, spots a moth and goes hunting.",
   },
   {
+    file: "komorebi.html", source: "komorebi.html", title: "komorebi", tag: "modern · 32 s loop",
+    text: "Leaf shadows on a warm wall at golden hour, moved by an offline wind-and-leaf physics simulation.",
+  },
+  {
     file: "edge-horizon.html", source: "edge-horizon.html", title: "edge horizon", tag: "website hero · 128 s loop",
     text: "A live shader as the background of a website hero: dotted grid, an icy planet drawn as a blueprint, network pulses.",
   },

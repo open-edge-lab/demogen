@@ -1,0 +1,14 @@
+{
+  "name": "komorebi",
+  "bpm": 120,
+  "beats_per_bar": 4,
+  "loop": true,
+  "common": "komorebi_common.glsl",
+  "data": { "src": "komorebi.data.bin", "format": "f16" },
+  "render": { "profile": "modern" },
+  "post": { "bloom": { "threshold": 0.85, "intensity": 0.25 } },
+  "quality": { "target_fps": 60, "min_scale": 0.5 },
+  "scenes": [
+    { "id": "wall", "src": "shaders/komorebi_wall.glsl", "start_bar": 0, "bars": 16, "transition_in": "cut", "transition_bars": 0 }
+  ]
+}

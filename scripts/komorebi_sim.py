@@ -1,0 +1,888 @@
+"""Simulazione fisica di vento e foglie per la scena komorebi (`examples/komorebi.timeline.json`).
+
+Lo shader della scena non inventa il moto: ridisegna le ombre che questa simulazione calcola.
+
+Modello (unità SI, muro sul piano z = 0, x a destra, y in alto, z verso il sole):
+- **Sole** basso da golden hour, direzione `s`. Un punto X fa ombra sul muro in X - (X.z / s.z) s. Le ombre si
+  descrivono nel "piano del fascio" (b1, b2 ortogonali a s): lì la proiezione è ortografica e la penombra
+  è un disco di raggio (distanza lungo il raggio) × raggio angolare del sole. Sul muro lo stesso disegno è
+  stirato di 1 / s.z lungo la direzione del sole.
+- **Vento** periodico nel loop (armoniche intere k / T), quindi la scena gira senza giunture:
+  - raffiche con spettro di tipo Kaimal e fasi casuali dal seed;
+  - qualche raffica-evento con salita rapida e coda lenta;
+  - turbolenza congelata di Taylor: la raffica attraversa la chioma alla velocità del vento;
+  - turbolenza fine indipendente per ogni ramo e ogni foglia.
+- **Rami e rametti** sono aste rigide con 2 gradi di libertà angolari alla base: molla, smorzatore, inerzia
+  e resistenza aerodinamica quadratica ½ρC_dA|v⊥|v⊥ sulla velocità relativa. La base del rametto segue il
+  ramo e l'accelerazione del ramo entra come coppia inerziale.
+- **Foglie** con 2 gradi di libertà:
+  - torsione intorno alla nervatura (α), che dà lo scorcio dell'ombra;
+  - oscillazione nel proprio piano (β).
+
+  Le forzano la pressione del vento relativo, il distacco di vortici (portanza a f_s = St·|v| / corda,
+  resistenza a 2 f_s: in raffica tremano di più e più in fretta) e lo scuotimento del rametto.
+
+Integrazione semi-implicita a 240 Hz: 2 periodi di assestamento, poi se ne registra uno. Lo scarto di
+chiusura si misura e si annulla con una rampa lineare.
+
+Bake nel blocco dati della timeline (`examples/komorebi.data.bin`, texel RGBA f16; layout in
+`examples/komorebi_layout.glsl`):
+- moto dei rami: componenti principali (SVD) a fotogrammi chiave + carichi per elemento;
+- tremolio delle foglie: 2 armoniche dominanti per grado di libertà, con l'RMS simulato conservato;
+- geometria a riposo e griglia sul muro con gli elementi e le foglie che possono toccare ogni cella.
+
+    uv run python scripts/komorebi_sim.py [--seed 7] [--period 32] [--wind 2.4] [--out examples]
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import gzip
+import json
+import math
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from demogen.bundle.data import encode_texels, write_data_bin
+
+ROOT = Path(__file__).resolve().parents[1]
+RHO = 1.2  # densità dell'aria, kg/m³
+PX_PER_M = 1080.0  # il muro inquadrato è alto 1 m: a 1080p un metro è 1080 px
+F16_INT_MAX = 2048  # interi esatti in half float
+
+
+@dataclass
+class SimConfig:
+    seed: int = 7
+    period: float = 32.0  # s, = durata della timeline
+    wind: float = 2.4  # m/s, vento medio (brezza leggera)
+    turbulence: float = 0.35  # intensità di turbolenza σ_u / U
+    gusts: int = 4  # raffiche-evento per periodo
+    dt: float = 1.0 / 240.0
+    warmup_periods: int = 2
+    key_rate: float = 10.0  # Hz, fotogrammi chiave dei modi (interpolati con Catmull-Rom: errore < 0,2 px rms)
+    max_modes: int = 11  # + il modo costante della media: 12 = 3 texel per fotogramma
+    pca_px: float = 1.6  # errore rms di ogni foglia (px a 1080p), tollerato fino a penombra / 4 se più larga
+    sun_elevation: float = 14.0  # gradi sopra l'orizzonte
+    sun_azimuth: float = 55.0  # gradi dalla normale del muro, sole a sinistra
+    sun_radius: float = 0.00465 * 1.2  # rad: raggio solare, un po' allargato dalla foschia della golden hour
+    wind_heading: float = 25.0  # gradi: il vento corre lungo il muro (+x) e un po' verso di esso
+    far_branches: int = 3
+    twigs_per_branch: tuple[int, int] = (5, 6)
+    near_twigs: int = 5
+    leaves_far: tuple[int, int] = (13, 17)
+    leaves_near: tuple[int, int] = (9, 12)
+    leaf_half_len_far: tuple[float, float] = (0.04, 0.058)  # m: le foglie in alto, al sole, da 8-12 cm
+    leaf_half_len_near: tuple[float, float] = (0.027, 0.04)  # m: 5-8 cm
+    grid_x: tuple[float, float] = (-1.2, 1.2)  # m sul muro: copre anche schermi 21:9
+    grid_y: tuple[float, float] = (-0.525, 0.525)
+    cell: float = 0.075
+    max_data_b64_gzip: int = 43_500  # B: dati in base64 compressi; con lo shader il payload sta sotto i 48 KB gzip
+
+
+# ----------------------------------------------------------------------------------------- geometria
+@dataclass
+class Sun:
+    s: np.ndarray  # verso il sole (unitario)
+    b1: np.ndarray  # base del piano del fascio
+    b2: np.ndarray
+    P: np.ndarray  # 2×3: punto 3D → coordinate del fascio
+    M: np.ndarray  # 2×2: punto del muro (z = 0) → coordinate del fascio
+    Minv: np.ndarray
+
+    @property
+    def sz(self) -> float:
+        return float(self.s[2])
+
+
+def make_sun(cfg: SimConfig) -> Sun:
+    e, a = math.radians(cfg.sun_elevation), math.radians(cfg.sun_azimuth)
+    s = np.array([-math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)])
+    b1 = np.cross([0.0, 1.0, 0.0], s)
+    b1 /= np.linalg.norm(b1)
+    b2 = np.cross(s, b1)
+    P = np.stack([b1, b2])
+    M = P[:, :2].copy()
+    return Sun(s=s, b1=b1, b2=b2, P=P, M=M, Minv=np.linalg.inv(M))
+
+
+def lift(sun: Sun, wall_xy: np.ndarray, z: float) -> np.ndarray:
+    """Punto 3D a profondità z la cui ombra cade in wall_xy (si risale il raggio verso il sole)."""
+    return np.array([wall_xy[0], wall_xy[1], 0.0]) + (z / sun.sz) * sun.s
+
+
+def _perp_basis(d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ref = np.array([0.0, 0.0, 1.0]) if abs(d[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    n1 = np.cross(d, ref)
+    n1 /= np.linalg.norm(n1)
+    return n1, np.cross(d, n1)
+
+
+def _rot2(v: np.ndarray, deg: float) -> np.ndarray:
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([c * v[0] - s * v[1], s * v[0] + c * v[1]])
+
+
+@dataclass
+class Tree:
+    # elementi (rami e rametti), ordinati per livello: i genitori prima dei figli
+    parent: np.ndarray  # indice del genitore, n_elem per le radici (riga di zeri)
+    level: np.ndarray
+    B0: np.ndarray  # (E, 3) base a riposo
+    d0: np.ndarray  # (E, 3) direzione a riposo
+    L: np.ndarray
+    n1: np.ndarray
+    n2: np.ndarray
+    omega: np.ndarray  # rad/s
+    zeta: np.ndarray
+    mass: np.ndarray
+    inertia: np.ndarray
+    area: np.ndarray  # m², foglie comprese
+    cp: np.ndarray  # centro di pressione (frazione di L)
+    half_thick: np.ndarray
+    # foglie
+    leaf_elem: np.ndarray
+    Y: np.ndarray  # (N, 3) attacco del picciolo rispetto alla base dell'elemento
+    t: np.ndarray  # (N, 3) nervatura
+    w: np.ndarray  # (N, 3) larghezza
+    n: np.ndarray  # (N, 3) normale
+    half_len: np.ndarray
+    half_wid: np.ndarray
+    center: np.ndarray  # distanza attacco → centro della foglia (picciolo + metà lamina)
+    omega_a: np.ndarray
+    omega_b: np.ndarray
+    zeta_l: np.ndarray
+    chord: np.ndarray
+    twist_sign: np.ndarray
+    near: np.ndarray  # bool: ramo vicino al muro (ombre nitide)
+
+    @property
+    def n_elem(self) -> int:
+        return len(self.L)
+
+    @property
+    def n_leaf(self) -> int:
+        return len(self.half_len)
+
+
+def build_tree(cfg: SimConfig, rng: np.random.Generator, sun: Sun) -> Tree:
+    """Chioma lontana (2–3,5 m dal muro, chiazze morbide) + un ramo vicino (0,35–0,6 m, sagome nitide).
+
+    Gli elementi si disegnano dove cade la loro ombra sul muro (lì conta la composizione) e poi si
+    risalgono lungo il raggio fino alla loro profondità."""
+    E: list[dict] = []
+    leaves: list[dict] = []
+
+    def add_elem(parent: int, level: int, base: np.ndarray, tip: np.ndarray, kind: str) -> int:
+        d = tip - base
+        L = float(np.linalg.norm(d))
+        d /= L
+        n1, n2 = _perp_basis(d)
+        if kind == "branch":
+            f0, zeta, m_wood, ht = rng.uniform(0.55, 0.85), 0.05, 0.9 * L, rng.uniform(0.006, 0.01)
+        elif kind == "near_branch":
+            f0, zeta, m_wood, ht = rng.uniform(1.0, 1.3), 0.06, 0.25 * L, rng.uniform(0.006, 0.009)
+        else:  # rametto
+            f0, zeta, m_wood, ht = rng.uniform(1.5, 2.6), 0.07, 0.08 * L, rng.uniform(0.0025, 0.004)
+        E.append(dict(parent=parent, level=level, B0=base, d0=d, L=L, n1=n1, n2=n2, f0=f0, zeta=zeta,
+                      m_wood=m_wood, half_thick=ht, cp=0.6 if kind != "twig" else 0.7, kind=kind))
+        return len(E) - 1
+
+    def add_leaves(ei: int, count: int, near: bool) -> None:
+        e = E[ei]
+        for j in range(count):
+            frac = 0.22 + 0.78 * (j + rng.uniform(0.0, 0.8)) / count
+            side = 1.0 if j % 2 == 0 else -1.0
+            # verso della nervatura: dal rametto in fuori, alternato, con un po' di profondità
+            ang = math.radians(side * rng.uniform(35.0, 80.0))
+            t = math.cos(ang) * e["d0"] + math.sin(ang) * e["n1"] + rng.normal(0.0, 0.35) * e["n2"]
+            t /= np.linalg.norm(t)
+            # la lamina guarda il cielo e il sole, con dispersione
+            want = 0.55 * sun.s + 0.45 * np.array([0.0, 1.0, 0.0]) + rng.normal(0.0, 0.45, 3)
+            nrm = want - np.dot(want, t) * t
+            nrm /= np.linalg.norm(nrm)
+            hl = rng.uniform(*(cfg.leaf_half_len_near if near else cfg.leaf_half_len_far))
+            leaves.append(dict(
+                elem=ei, Y=frac * e["L"] * e["d0"] + rng.normal(0.0, 0.01, 3), t=t, n=nrm, w=np.cross(nrm, t),
+                half_len=hl, half_wid=0.6 * hl * rng.uniform(0.85, 1.15),
+                center=rng.uniform(0.015, 0.03) + hl,
+                f_a=rng.uniform(3.0, 6.0), f_b=rng.uniform(2.0, 4.0), zeta=rng.uniform(0.09, 0.14),
+                chord=1.2 * hl, sign=1.0 if rng.uniform() < 0.5 else -1.0, near=near,
+            ))
+
+    # chioma lontana: rami che entrano da sinistra in alto, fuori quadro, e attraversano la parte alta
+    for bi in range(cfg.far_branches):
+        z_base = rng.uniform(2.6, 3.4)
+        base_w = np.array([-1.55 + rng.uniform(-0.15, 0.15), 0.62 - 0.22 * bi + rng.uniform(-0.06, 0.06)])
+        dir_w = _rot2(np.array([1.0, 0.0]), rng.uniform(-24.0, -8.0) - 6.0 * bi)
+        length_w = rng.uniform(1.9, 2.5)
+        tip_w = base_w + length_w * dir_w
+        z_tip = z_base + rng.uniform(-0.6, -0.2)
+        bidx = add_elem(len(E), 0, lift(sun, base_w, z_base), lift(sun, tip_w, z_tip), "branch")
+        n_tw = int(rng.integers(cfg.twigs_per_branch[0], cfg.twigs_per_branch[1] + 1))
+        for k in range(n_tw):
+            f = 0.38 + 0.6 * (k + rng.uniform(0.0, 0.7)) / n_tw
+            att_w = base_w + f * length_w * dir_w
+            z_att = z_base + f * (z_tip - z_base)
+            side = 1.0 if (k + bi) % 2 == 0 else -1.0
+            tw_dir = _rot2(dir_w, side * rng.uniform(30.0, 70.0))
+            tw_tip = att_w + rng.uniform(0.25, 0.42) * tw_dir
+            ti = add_elem(bidx, 1, lift(sun, att_w, z_att), lift(sun, tw_tip, z_att + rng.uniform(-0.35, 0.35)),
+                          "twig")
+            add_leaves(ti, int(rng.integers(cfg.leaves_far[0], cfg.leaves_far[1] + 1)), near=False)
+
+    # ramo vicino: entra da sinistra a metà altezza e scende verso il centro
+    z0 = rng.uniform(0.45, 0.55)
+    base_w = np.array([-1.3, rng.uniform(0.08, 0.18)])
+    dir_w = _rot2(np.array([1.0, 0.0]), rng.uniform(-22.0, -12.0))
+    length_w = rng.uniform(1.15, 1.35)
+    nb = add_elem(len(E), 0, lift(sun, base_w, z0), lift(sun, base_w + length_w * dir_w, z0 - 0.1), "near_branch")
+    for k in range(cfg.near_twigs):
+        f = 0.42 + 0.56 * (k + rng.uniform(0.0, 0.6)) / cfg.near_twigs
+        att_w = base_w + f * length_w * dir_w
+        side = 1.0 if k % 2 == 0 else -1.0
+        tw_dir = _rot2(dir_w, side * rng.uniform(25.0, 60.0))
+        z_att = z0 - 0.1 * f
+        ti = add_elem(nb, 1, lift(sun, att_w, z_att),
+                      lift(sun, att_w + rng.uniform(0.16, 0.26) * tw_dir, z_att + rng.uniform(-0.12, 0.05)), "twig")
+        add_leaves(ti, int(rng.integers(cfg.leaves_near[0], cfg.leaves_near[1] + 1)), near=True)
+
+    # genitori prima dei figli (radici a livello 0)
+    order = sorted(range(len(E)), key=lambda i: (E[i]["level"], i))
+    remap = {old: new for new, old in enumerate(order)}
+    E = [E[i] for i in order]
+    for lf in leaves:
+        lf["elem"] = remap[lf["elem"]]
+    n_e = len(E)
+    parent = np.array([remap[e["parent"]] if e["level"] > 0 else n_e for e in E])
+
+    leaf_area = np.zeros(n_e)
+    leaf_mass = np.zeros(n_e)
+    for lf in leaves:
+        a = math.pi * lf["half_len"] * lf["half_wid"]
+        leaf_area[lf["elem"]] += a
+        leaf_mass[lf["elem"]] += 0.004 * a / 0.0028  # circa 4 g per una foglia da 7 cm
+    child_area = np.zeros(n_e)
+    child_mass = np.zeros(n_e)
+    for i in range(n_e):
+        if parent[i] < n_e:  # il ramo porta metà della spinta e la massa dei rametti
+            child_area[parent[i]] += 0.5 * leaf_area[i]
+            child_mass[parent[i]] += leaf_mass[i] + E[i]["m_wood"]
+    L = np.array([e["L"] for e in E])
+    m_wood = np.array([e["m_wood"] for e in E])
+    ht = np.array([e["half_thick"] for e in E])
+    mass = m_wood + leaf_mass + child_mass
+    inertia = (m_wood / 3.0 + 0.6 * (leaf_mass + child_mass)) * L**2
+    area = leaf_area + child_area + 2.0 * ht * L
+
+    def arr(key: str) -> np.ndarray:
+        return np.array([lf[key] for lf in leaves], dtype=np.float64)
+
+    return Tree(
+        parent=parent, level=np.array([e["level"] for e in E]),
+        B0=np.array([e["B0"] for e in E]), d0=np.array([e["d0"] for e in E]), L=L,
+        n1=np.array([e["n1"] for e in E]), n2=np.array([e["n2"] for e in E]),
+        omega=2 * np.pi * np.array([e["f0"] for e in E]), zeta=np.array([e["zeta"] for e in E]),
+        mass=mass, inertia=inertia, area=area, cp=np.array([e["cp"] for e in E]), half_thick=ht,
+        leaf_elem=np.array([lf["elem"] for lf in leaves]), Y=arr("Y"), t=arr("t"), w=arr("w"), n=arr("n"),
+        half_len=arr("half_len"), half_wid=arr("half_wid"), center=arr("center"),
+        omega_a=2 * np.pi * arr("f_a"), omega_b=2 * np.pi * arr("f_b"), zeta_l=arr("zeta"), chord=arr("chord"),
+        twist_sign=arr("sign"), near=np.array([lf["near"] for lf in leaves]),
+    )
+
+
+# ----------------------------------------------------------------------------------------- vento
+def _periodic_noise(rng: np.random.Generator, n_series: int, n: int, period: float, f_lo: float, f_hi: float,
+                    corner: float) -> np.ndarray:
+    """Serie periodiche (n_series, n) a media nulla e varianza 1: armoniche intere tra f_lo e f_hi, spettro
+    piatto fino a `corner` e poi in calo come f^(-5/3) (Kaimal), fasi casuali."""
+    k = np.arange(n // 2 + 1)
+    f = k / period
+    amp = np.where((f >= f_lo) & (f <= f_hi), (1.0 + (f / corner) ** 2) ** (-5.0 / 12.0), 0.0)
+    phase = rng.uniform(0.0, 2 * np.pi, (n_series, len(k)))
+    x = np.fft.irfft(amp * np.exp(1j * phase), n=n, axis=-1)
+    return x / x.std(axis=-1, keepdims=True)
+
+
+@dataclass
+class Wind:
+    U0: float
+    dir_u: np.ndarray  # direzione media (orizzontale)
+    dir_v: np.ndarray  # verticale
+    dir_w: np.ndarray  # laterale
+    u: np.ndarray  # (N,) raffiche longitudinali, m/s, funzione di τ = t - x/Uc
+    v: np.ndarray
+    w: np.ndarray
+    elem_local: np.ndarray  # (E, N, 3) turbulenza fine per elemento, m/s
+    leaf_local: np.ndarray  # (NL, N) per foglia, m/s
+
+
+def make_wind(cfg: SimConfig, rng: np.random.Generator, n_elem: int, n_leaf: int) -> Wind:
+    n = round(cfg.period / cfg.dt)
+    T = cfg.period
+    U0 = cfg.wind
+    sig = cfg.turbulence * U0
+    base = _periodic_noise(rng, 3, n, T, 1.0 / T, 4.0, U0 / (6.0 * 4.0))
+    u = sig * base[0]
+    # raffiche-evento: salita in ~1,5 s, coda di ~4 s (avvolte sul periodo)
+    tt = np.arange(n) * cfg.dt
+    for _ in range(cfg.gusts):
+        t0 = rng.uniform(0.0, T)
+        amp = rng.uniform(0.35, 0.75) * U0
+        rise, fall = rng.uniform(0.8, 1.8), rng.uniform(3.0, 5.5)
+        dtg = (tt - t0 + T / 2) % T - T / 2
+        u += amp * np.where(dtg < 0, np.exp(-0.5 * (dtg / rise) ** 2), np.exp(-dtg / fall))
+    u -= u.mean() - 0.1 * U0  # le raffiche alzano un po' la media
+    h = math.radians(cfg.wind_heading)
+    dir_u = np.array([math.cos(h), 0.0, -math.sin(h)])
+    dir_v = np.array([0.0, 1.0, 0.0])
+    elem_local = 0.12 * U0 * _periodic_noise(rng, n_elem * 3, n, T, 0.3, 6.0, 1.5).reshape(n_elem, 3, n)
+    leaf_local = 0.10 * U0 * _periodic_noise(rng, n_leaf, n, T, 0.5, 8.0, 3.0)
+    return Wind(U0=U0, dir_u=dir_u, dir_v=dir_v, dir_w=np.cross(dir_u, dir_v),
+                u=u, v=0.4 * sig * base[1], w=0.6 * sig * base[2],
+                elem_local=elem_local.transpose(0, 2, 1), leaf_local=leaf_local)
+
+
+class Sampler:
+    """Vento nei punti X (fissi) con il ritardo di convezione x / Uc: interpolazione lineare sulle tabelle."""
+
+    def __init__(self, wind: Wind, X: np.ndarray, dt: float):
+        delay = (X @ wind.dir_u) / max(wind.U0, 0.5) / dt
+        delay -= delay.min()
+        self.i0 = np.floor(delay).astype(int)
+        self.fr = delay - self.i0
+        self.wind = wind
+        self.n = len(wind.u)
+
+    def gust(self, step: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        a = (step - self.i0) % self.n
+        b = (a - 1) % self.n
+        wd = self.wind
+        lerp = lambda tab: (1 - self.fr) * tab[a] + self.fr * tab[b]  # noqa: E731
+        return lerp(wd.u), lerp(wd.v), lerp(wd.w)
+
+
+# ----------------------------------------------------------------------------------------- dinamica
+@dataclass
+class Record:
+    theta: np.ndarray  # (N, E, 2): angoli di ogni elemento rispetto al genitore, i gradi di libertà veri
+    alpha: np.ndarray  # (N, NL): torsione delle foglie
+    beta: np.ndarray  # (N, NL): oscillazione nel piano della foglia
+    seam: dict = field(default_factory=dict)
+
+
+def _cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Prodotto vettoriale riga per riga di array (n, 3): su array piccoli np.cross costa molto di più."""
+    a0, a1, a2 = a[:, 0], a[:, 1], a[:, 2]
+    b0, b1, b2 = b[:, 0], b[:, 1], b[:, 2]
+    return np.stack([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0], axis=1)
+
+
+def _dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return (a * b).sum(axis=1)
+
+
+def rot_axes(tree: Tree) -> tuple[np.ndarray, np.ndarray]:
+    """Assi di rotazione dei due gradi di libertà: r_rel = θ1 a1 + θ2 a2 (punta spostata di L(θ1 n1 + θ2 n2))."""
+    return np.cross(tree.d0, tree.n1), np.cross(tree.d0, tree.n2)
+
+
+def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
+    n = round(cfg.period / cfg.dt)
+    stride = round(1.0 / (cfg.key_rate * cfg.dt))
+    if abs(n * cfg.dt - cfg.period) > 1e-9 or abs(stride * cfg.key_rate * cfg.dt - 1.0) > 1e-9 or n % stride:
+        raise ValueError("period, dt and key_rate must give whole numbers of steps and keys")
+    if tree.level.max() > 1:
+        raise ValueError("two levels at most (branches and twigs): the shader rebuilds one parent")
+    dt = cfg.dt
+    E, NL = tree.n_elem, tree.n_leaf
+    U0 = wind.U0
+    cd = 0.6
+
+    # stato degli elementi; la riga E è il "genitore" fermo delle radici
+    th = np.zeros((E, 2))
+    thd = np.zeros((E, 2))
+    uB, vB, aB, r, rd, rdd = (np.zeros((E + 1, 3)) for _ in range(6))
+    B0p = np.vstack([tree.B0, np.zeros(3)])
+    a1, a2 = rot_axes(tree)
+    K = tree.inertia * tree.omega**2
+    C = 2 * tree.zeta * tree.inertia * tree.omega
+    per_level = []
+    for lv in range(int(tree.level.max()) + 1):
+        idx = np.flatnonzero(tree.level == lv)
+        p = tree.parent[idx]
+        L = tree.L[idx]
+        d = tree.d0[idx]
+        per_level.append(dict(
+            idx=idx, p=p, lever=tree.B0[idx] - B0p[p], d=d, n1=tree.n1[idx], n2=tree.n2[idx], a1=a1[idx],
+            a2=a2[idx], cpv=(tree.cp[idx] * L)[:, None] * d, half=(0.5 * L)[:, None] * d,
+            drag=0.5 * RHO * cd * tree.area[idx], arm=tree.cp[idx] * L, mh=tree.mass[idx] * 0.5 * L,
+            K=K[idx, None], C=C[idx, None], I=tree.inertia[idx, None],
+        ))
+
+    cp_pts = tree.B0 + (tree.cp * tree.L)[:, None] * tree.d0
+    elem_wind = Sampler(wind, cp_pts, dt)
+    leaf_wind = Sampler(wind, tree.B0[tree.leaf_elem] + tree.Y, dt)
+
+    # fase del distacco di vortici: f_s = St·|v| / corda, con un numero intero di cicli nel periodo
+    speed = np.empty((n, NL))
+    for k in range(n):
+        gu, gv, gw = leaf_wind.gust(k)
+        uu = U0 + gu + wind.leaf_local[:, k]
+        speed[k] = np.sqrt(uu**2 + gv**2 + gw**2)
+    fs = 0.15 * speed / tree.chord
+    cycles = fs.sum(axis=0) * dt
+    fs *= np.maximum(np.round(cycles), 1.0) / cycles
+    shed = np.cumsum(2 * np.pi * fs * dt, axis=0)
+    psi = np.random.default_rng(cfg.seed + 101).uniform(0.0, 2 * np.pi, NL)
+
+    al, ald, be, bed = (np.zeros(NL) for _ in range(4))
+    wa, wb, zl = tree.omega_a, tree.omega_b, tree.zeta_l
+    e = tree.leaf_elem
+    Y = tree.Y
+
+    total = (cfg.warmup_periods + 1) * n
+    start = cfg.warmup_periods * n
+    theta = np.empty((n + 1, E, 2))
+    alpha = np.empty((n + 1, NL))
+    beta = np.empty((n + 1, NL))
+    for step in range(total + 1):
+        k = step % n
+        gu, gv, gw = elem_wind.gust(k)
+        U = np.maximum(U0 + gu, 0.15 * U0)
+        W_e = (U[:, None] * wind.dir_u + gv[:, None] * wind.dir_v + gw[:, None] * wind.dir_w
+               + wind.elem_local[:, k, :])
+        for c in per_level:
+            idx, p = c["idx"], c["p"]
+            uB[idx] = uB[p] + _cross(r[p], c["lever"])
+            vB[idx] = vB[p] + _cross(rd[p], c["lever"])
+            aB[idx] = aB[p] + _cross(rdd[p], c["lever"])
+            rd_i = rd[p] + thd[idx, :1] * c["a1"] + thd[idx, 1:] * c["a2"]
+            vrel = W_e[idx] - (vB[idx] + _cross(rd_i, c["cpv"]))
+            d = c["d"]
+            vperp = vrel - _dot(vrel, d)[:, None] * d
+            F = (c["drag"] * np.sqrt(_dot(vperp, vperp)))[:, None] * vperp
+            a_frame = aB[idx] + _cross(rdd[p], c["half"])
+            Q = np.column_stack([c["arm"] * _dot(F, c["n1"]) - c["mh"] * _dot(a_frame, c["n1"]),
+                                 c["arm"] * _dot(F, c["n2"]) - c["mh"] * _dot(a_frame, c["n2"])])
+            thdd = (Q - c["K"] * th[idx] - c["C"] * thd[idx]) / c["I"]
+            thd[idx] += thdd * dt
+            th[idx] += thd[idx] * dt
+            r[idx] = r[p] + th[idx, :1] * c["a1"] + th[idx, 1:] * c["a2"]
+            rd[idx] = rd[p] + thd[idx, :1] * c["a1"] + thd[idx, 1:] * c["a2"]
+            rdd[idx] = rdd[p] + thdd[:, :1] * c["a1"] + thdd[:, 1:] * c["a2"]
+
+        # foglie: vento relativo all'attacco, pressione dinamica normalizzata q = |v|² / U0²
+        v_att = vB[e] + _cross(rd[e], Y)
+        a_att = aB[e] + _cross(rdd[e], Y)
+        gu, gv, gw = leaf_wind.gust(k)
+        U = np.maximum(U0 + gu + wind.leaf_local[:, k], 0.15 * U0)
+        vrel = U[:, None] * wind.dir_u + gv[:, None] * wind.dir_v + gw[:, None] * wind.dir_w - v_att
+        q = _dot(vrel, vrel) / U0**2
+        a_s = 0.16 * q * tree.twist_sign  # la pressione torce la lamina
+        b_s = 0.10 * _dot(vrel, tree.w) * np.sqrt(q) / U0  # e la spinge di lato
+        aldd = (-wa**2 * (al - a_s) - 2 * zl * wa * ald + wa**2 * 0.055 * q * np.sin(shed[k])
+                - 1.5 * wa**2 * al**3)
+        bedd = (-wb**2 * (be - b_s) - 2 * zl * wb * bed + wb**2 * 0.04 * q * np.sin(2.0 * shed[k] + psi)
+                - _dot(a_att, tree.w) / tree.center - 1.5 * wb**2 * be**3)
+        ald += aldd * dt
+        al += ald * dt
+        bed += bedd * dt
+        be += bed * dt
+
+        if step >= start:
+            i = step - start
+            theta[i] = th
+            alpha[i] = al
+            beta[i] = be
+
+    rec = Record(theta=theta, alpha=alpha, beta=beta)
+    rec.seam = close_loop(rec)
+    return rec
+
+
+def close_loop(rec: Record) -> dict:
+    """Scarto fra l'inizio del periodo registrato e il campione un periodo dopo (relativo alla deviazione
+    standard), poi correzione con una rampa lineare: x(T) = x(0) esattamente."""
+    out = {}
+    for name in ("theta", "alpha", "beta"):
+        x = getattr(rec, name)
+        n = x.shape[0] - 1
+        gap = x[n] - x[0]
+        std = x[:n].std(axis=0)
+        live = std > 1e-9
+        out[name] = float(np.max(np.abs(gap)[live] / std[live])) if np.any(live) else 0.0
+        ramp = (np.arange(n + 1) / n).reshape((-1,) + (1,) * (x.ndim - 1))
+        setattr(rec, name, (x - ramp * gap)[:n])
+    return out
+
+
+def kinematics(tree: Tree, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Spostamento della base (..., E, 3) e rotazione assoluta (..., E, 3) per angoli theta (..., E, 2): la
+    stessa cinematica linearizzata di simulate, che lo shader rifà con un solo genitore."""
+    a1, a2 = rot_axes(tree)
+    r_rel = theta[..., :1] * a1 + theta[..., 1:] * a2
+    has_p = tree.parent < tree.n_elem
+    p = np.where(has_p, tree.parent, 0)
+    r_p = np.where(has_p[:, None], r_rel[..., p, :], 0.0)
+    uB = np.cross(r_p, tree.B0 - tree.B0[p])
+    return uB, r_p + r_rel
+
+
+def point_matrix(tree: Tree, sun: Sun, elem: int, Y: np.ndarray) -> np.ndarray:
+    """2 × (E·2): angoli → spostamento nel fascio del punto B0[elem] + Y, rigido con l'elemento."""
+    a1, a2 = rot_axes(tree)
+    G = np.zeros((2, tree.n_elem * 2))
+    G[:, 2 * elem] = sun.P @ np.cross(a1[elem], Y)
+    G[:, 2 * elem + 1] = sun.P @ np.cross(a2[elem], Y)
+    p = tree.parent[elem]
+    if p < tree.n_elem:
+        lever = tree.B0[elem] - tree.B0[p] + Y
+        G[:, 2 * p] = sun.P @ np.cross(a1[p], lever)
+        G[:, 2 * p + 1] = sun.P @ np.cross(a2[p], lever)
+    return G
+
+
+# ----------------------------------------------------------------------------------------- bake
+@dataclass
+class Bake:
+    texels: np.ndarray  # (N, 4)
+    defines: dict
+    stats: dict
+
+
+def _catmull_rom(keys: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """Interpolazione Catmull-Rom ciclica dei fotogrammi chiave (righe) in posizioni u (in fotogrammi)."""
+    n = keys.shape[0]
+    i = np.floor(u).astype(int)
+    f = (u - i)[:, None]
+    p0, p1, p2, p3 = (keys[(i + o) % n] for o in (-1, 0, 1, 2))
+    return 0.5 * ((2 * p1) + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f**2
+                  + (-p0 + 3 * p1 - 3 * p2 + p3) * f**3)
+
+
+def _wall_px(sun: Sun, beam: np.ndarray) -> np.ndarray:
+    """Lunghezza in px (1080p) sul muro di spostamenti nel fascio (..., 2)."""
+    return np.linalg.norm(beam @ sun.Minv.T, axis=-1) * PX_PER_M
+
+
+def pca_modes(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> dict:
+    """Componenti principali degli angoli di rami e rametti nella metrica dell'errore visibile sulle foglie.
+    G porta gli angoli nello spostamento di ogni foglia nel fascio; ogni foglia pesa 1 / max(1, penombra / 4 px),
+    perché dentro un'ombra sfocata un errore di qualche pixel non si vede. Con Gw = QR, |Gw Δθ| = |R Δθ|:
+    la SVD di Δθ Rᵀ minimizza quell'errore. Si aggiungono modi finché il moto ricostruito di OGNI foglia
+    (fotogrammi chiave interpolati con Catmull-Rom, come nello shader) resta entro cfg.pca_px rms pesati."""
+    n = rec.theta.shape[0]
+    stride = round(1.0 / (cfg.key_rate * cfg.dt))
+    E = tree.n_elem
+    X = rec.theta.reshape(n, E * 2)
+    mean = X.mean(axis=0)
+    G = np.concatenate([point_matrix(tree, sun, int(tree.leaf_elem[i]), tree.Y[i]) for i in range(tree.n_leaf)])
+    depth = (tree.B0[tree.leaf_elem] + tree.Y)[:, 2]
+    blur_px = blur_radius(cfg, sun, depth) * float(np.linalg.norm(sun.Minv, axis=1).mean()) * PX_PER_M
+    vis = 1.0 / np.maximum(1.0, blur_px / 4.0)
+    R = np.linalg.qr(G * np.repeat(vis, 2)[:, None], mode="r")
+    Rinv = np.linalg.pinv(R)
+    keys = (X[::stride] - mean) @ R.T
+    _, S, Vt = np.linalg.svd(keys, full_matrices=False)
+    full = (X - mean) @ G.T
+    u = np.arange(n) / stride
+    total_var = float((S**2).sum())
+    chosen = None
+    for M in range(1, min(cfg.max_modes, len(S)) + 1):
+        comp = Vt[:M] @ Rinv.T  # modi → angoli
+        modes_k = keys @ Vt[:M].T
+        err = _wall_px(sun, ((_catmull_rom(modes_k, u) @ comp) @ G.T - full).reshape(n, -1, 2))
+        worst = float((np.sqrt((err**2).mean(axis=0)) * vis).max())  # la foglia peggiore, pesata
+        chosen = (M, comp, modes_k, worst, float(np.sqrt((err**2).mean())))
+        if worst <= cfg.pca_px:
+            break
+    M, comp, modes_k, err_max, err_rms = chosen
+    # segno fissato (il massimo assoluto di ogni modo è positivo) e modi normalizzati a 1
+    for j in range(M):
+        col = modes_k[:, j]
+        sgn = float(np.sign(col[np.argmax(np.abs(col))])) or 1.0
+        scale = float(np.abs(col).max()) or 1.0
+        modes_k[:, j] = col * sgn / scale
+        comp[j] *= sgn * scale
+    amp = _wall_px(sun, full.reshape(n, -1, 2))
+    return dict(M=M, modes=modes_k, loadings=comp, mean=mean, err_max=err_max, err_rms=err_rms,
+                explained=float((S[:M] ** 2).sum() / total_var) if total_var else 1.0,
+                rms_px=float(np.sqrt((amp**2).mean())), max_px=float(amp.max()))
+
+
+def flutter_harmonics(x: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Armoniche dominanti delle serie periodiche (N, NL): indice k, coseno, seno. Le ampiezze si riscalano
+    per conservare l'RMS della parte variabile (al più ×2); ritorna anche la frazione di energia catturata."""
+    n = x.shape[0]
+    X = np.fft.rfft(x - x.mean(axis=0), axis=0)
+    power = np.abs(X) ** 2
+    power[0] = 0.0
+    top = np.argsort(-power, axis=0, kind="stable")[:count]
+    cols = np.arange(x.shape[1])
+    sel = X[top, cols]
+    captured = power[top, cols].sum(axis=0) / np.maximum(power.sum(axis=0), 1e-30)
+    gain = np.minimum(1.0 / np.sqrt(np.maximum(captured, 0.25)), 2.0)
+    return top.astype(np.float64), 2.0 * sel.real / n * gain, -2.0 * sel.imag / n * gain, captured
+
+
+def _rotate_frame(tree: Tree, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Riferimento della foglia dopo l'oscillazione b (intorno a n) e la torsione a (intorno alla nervatura)."""
+    ca, sa, cb, sb = np.cos(a)[:, None], np.sin(a)[:, None], np.cos(b)[:, None], np.sin(b)[:, None]
+    t1 = cb * tree.t + sb * tree.w
+    w1 = -sb * tree.t + cb * tree.w
+    return t1, ca * w1 + sa * tree.n, -sa * w1 + ca * tree.n
+
+
+def blur_radius(cfg: SimConfig, sun: Sun, depth: np.ndarray) -> np.ndarray:
+    """Raggio della penombra nel fascio: distanza dal muro lungo il raggio × raggio angolare del sole."""
+    return depth / sun.sz * cfg.sun_radius
+
+
+def build_grid(cfg: SimConfig, tree: Tree, sun: Sun, theta: np.ndarray, leaf_c: np.ndarray,
+               leaf_reach: np.ndarray) -> dict:
+    """Per ogni cella del muro gli elementi (legno o foglie) e le foglie che possono toccarla nel loop: lo
+    stesso test dello shader (centro a riposo C che segue l'elemento, portata + penombra) lungo tutto il moto.
+    theta (T, E, 2) è il moto che disegna lo shader (ricostruito dai modi), non quello simulato: altrimenti
+    una foglia che si scosta di qualche pixel esce dalle sue celle e la sua ombra si taglia sul bordo."""
+    nx = round((cfg.grid_x[1] - cfg.grid_x[0]) / cfg.cell)
+    ny = round((cfg.grid_y[1] - cfg.grid_y[0]) / cfg.cell)
+    x0, y0, cs = cfg.grid_x[0], cfg.grid_y[0], cfg.cell
+    leaf_cells: list[set[int]] = [set() for _ in range(nx * ny)]
+    elem_cells: list[set[int]] = [set() for _ in range(nx * ny)]
+    ext = np.linalg.norm(sun.Minv, axis=1)  # un disco di raggio 1 nel fascio, sul muro: semiassi in x e y
+
+    def mark(target: list[set[int]], item: int, lo: np.ndarray, hi: np.ndarray) -> None:
+        i0 = max(int(math.floor((lo[0] - x0) / cs)), 0)
+        i1 = min(int(math.floor((hi[0] - x0) / cs)), nx - 1)
+        j0 = max(int(math.floor((lo[1] - y0) / cs)), 0)
+        j1 = min(int(math.floor((hi[1] - y0) / cs)), ny - 1)
+        for j in range(j0, j1 + 1):
+            for i in range(i0, i1 + 1):
+                target[j * nx + i].add(item)
+
+    uB, r = kinematics(tree, theta)
+    e = tree.leaf_elem
+    center = (tree.B0[e] + leaf_c + uB[:, e] + np.cross(r[:, e], leaf_c)) @ sun.P.T
+    wall = center @ sun.Minv.T  # (T, NL, 2)
+    rad = leaf_reach + blur_radius(cfg, sun, (tree.B0[e] + leaf_c)[:, 2]) + 0.004
+    lo = wall.min(axis=0) - rad[:, None] * ext
+    hi = wall.max(axis=0) + rad[:, None] * ext
+    for i in range(tree.n_leaf):
+        mark(leaf_cells, i, lo[i], hi[i])
+        mark(elem_cells, int(e[i]), lo[i], hi[i])
+    # legno: punti lungo il ramo nel tempo, allargati di spessore e penombra
+    for k in range(tree.n_elem):
+        tip = tree.L[k] * tree.d0[k]
+        R = tree.half_thick[k] + blur_radius(cfg, sun, (tree.B0[k] + 0.5 * tip)[2]) + 0.004
+        for f in np.linspace(0.0, 1.0, max(int(tree.L[k] / 0.03), 2)):
+            path = ((tree.B0[k] + f * tip) + uB[:, k] + np.cross(r[:, k], f * tip)) @ sun.P.T @ sun.Minv.T
+            mark(elem_cells, k, path.min(axis=0) - R * ext, path.max(axis=0) + R * ext)
+    return dict(nx=nx, ny=ny, leaf_cells=leaf_cells, elem_cells=elem_cells)
+
+
+def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
+    pca = pca_modes(cfg, tree, sun, rec)
+    M = pca["M"]
+    MQ = (M + 1 + 3) // 4  # i modi più quello costante (vale 1: i suoi carichi sono gli angoli medi)
+    E, NL = tree.n_elem, tree.n_leaf
+
+    # tremolio: la media (spinta costante del vento) entra nel riferimento a riposo della foglia
+    ka, ca, sa, cap_a = flutter_harmonics(rec.alpha, 2)
+    kb, cb, sb, cap_b = flutter_harmonics(rec.beta, 2)
+    swing = np.sqrt(cb**2 + sb**2).sum(axis=0)  # oscillazione massima (rad) intorno alla media
+    t_r, w_r, n_r = _rotate_frame(tree, rec.alpha.mean(axis=0), rec.beta.mean(axis=0))
+
+    blocks: list[np.ndarray] = []
+
+    def block(arr: np.ndarray) -> int:
+        off = sum(len(b) for b in blocks)
+        blocks.append(np.asarray(arr, dtype=np.float64).reshape(-1, 4))
+        return off
+
+    # 1. modi: fotogramma chiave i, quartetto j → off + i·MQ + j; il modo M vale sempre 1
+    keys = np.zeros((pca["modes"].shape[0], MQ * 4))
+    keys[:, :M] = pca["modes"]
+    keys[:, M] = 1.0
+    off_modes = block(keys)
+
+    # 2. elementi: t0 (B0, mezzo spessore), t1 (L·d0, genitore o -1), t2 (a2, -) con a1 = a2 × d0,
+    #    poi i carichi: angolo k quartetto j → 3 + k·MQ + j (il carico del modo costante è l'angolo medio)
+    a1, a2 = rot_axes(tree)
+    if not np.allclose(a1, np.cross(a2, tree.d0), atol=1e-9):
+        raise ValueError("rotation axes: a1 must equal a2 × d0 (the shader rebuilds a1 that way)")
+    el = np.zeros((E, 3 + 2 * MQ, 4))
+    el[:, 0] = np.column_stack([tree.B0, tree.half_thick])
+    el[:, 1] = np.column_stack([tree.L[:, None] * tree.d0, np.where(tree.parent < E, tree.parent, -1)])
+    el[:, 2] = np.column_stack([a2, np.zeros(E)])
+    load = np.zeros((E, 2, MQ * 4))
+    load[:, :, :M] = pca["loadings"].reshape(M, E, 2).transpose(1, 2, 0)
+    load[:, :, M] = pca["mean"].reshape(E, 2)
+    el[:, 3:] = load.reshape(E, 2 * MQ, 4)
+    off_elem = block(el)
+
+    # 3. foglie, 7 texel. t0 (C, portata): C = centro della lamina a riposo rispetto alla base dell'elemento,
+    #    rigido con l'elemento; portata = mezza lunghezza + spostamento massimo del centro per l'oscillazione.
+    #    Basta t0 per scartare una foglia lontana dal pixel. Il resto: t1 (P·t, P·w), t2 (P·n, distanza
+    #    picciolo → centro, mezza lunghezza), t3 (k torsione ×2, k oscillazione ×2), t4 coseno/seno della
+    #    torsione, t5 dell'oscillazione, t6 (mezza larghezza, -, -, -). Il riferimento della foglia non segue
+    #    la rotazione del rametto (pochi centesimi di radiante): segue la sua oscillazione e la sua torsione.
+    lf = np.zeros((NL, 7, 4))
+    leaf_c = tree.Y + tree.center[:, None] * t_r
+    # + 1 mm: lo spessore minimo (0,5 mm) che lo shader dà a una foglia vista di taglio, con margine
+    reach = tree.half_len + tree.center * 2.0 * np.sin(0.5 * np.minimum(swing, 3.0)) + 0.001
+    lf[:, 0] = np.column_stack([leaf_c, reach])
+    lf[:, 1] = np.column_stack([t_r @ sun.P.T, w_r @ sun.P.T])
+    lf[:, 2] = np.column_stack([n_r @ sun.P.T, tree.center, tree.half_len])
+    lf[:, 3] = np.column_stack([ka[0], ka[1], kb[0], kb[1]])
+    lf[:, 4] = np.column_stack([ca[0], sa[0], ca[1], sa[1]])
+    lf[:, 5] = np.column_stack([cb[0], sb[0], cb[1], sb[1]])
+    lf[:, 6] = np.column_stack([tree.half_wid, np.zeros(NL), np.zeros(NL), np.zeros(NL)])
+    off_leaf = block(lf)
+
+    # 4. griglia: per cella (texel dell'elenco elementi, quanti, texel dell'elenco foglie, quante)
+    # moto ricostruito come nello shader (modi a fotogrammi chiave con Catmull-Rom), a 60 Hz
+    n_steps = rec.theta.shape[0]
+    stride = round(1.0 / (cfg.key_rate * cfg.dt))
+    u = np.arange(0, n_steps, 4) / stride
+    theta_shader = (_catmull_rom(pca["modes"], u) @ pca["loadings"] + pca["mean"]).reshape(len(u), E, 2)
+    grid = build_grid(cfg, tree, sun, theta_shader, leaf_c, reach)
+    nx, ny = grid["nx"], grid["ny"]
+    elist: list[float] = []
+    llist: list[float] = []
+    cells = np.zeros((nx * ny, 4))
+    max_e = max_l = 0
+    # ordine degli elementi in una cella: ogni ramo seguito dai suoi rametti, così lo shader ricostruisce un
+    # genitore una volta sola; le foglie seguono lo stesso ordine (lo shader le consuma elemento per elemento)
+    root = np.where(tree.parent < E, tree.parent, np.arange(E))
+    order = {int(k): (int(root[k]), int(tree.level[k]), int(k)) for k in range(E)}
+    for c in range(nx * ny):
+        leaves_c = sorted(grid["leaf_cells"][c], key=lambda i: (order[int(tree.leaf_elem[i])], i))
+        elems_c = sorted(grid["elem_cells"][c] | {int(tree.leaf_elem[i]) for i in leaves_c}, key=order.get)
+        # ogni elenco parte a inizio texel: lo shader legge 2 elementi (xy, zw) per texel e le foglie di un
+        # elemento a gruppi di 4 (un texel: quattro letture indipendenti)
+        while len(elist) % 4:
+            elist.append(0.0)
+        while len(llist) % 4:
+            llist.append(0.0)
+        cells[c] = [len(elist) // 4, len(elems_c), len(llist) // 4, len(leaves_c)]
+        for k in elems_c:
+            mine = [float(i) for i in leaves_c if tree.leaf_elem[i] == k]
+            elist += [float(k), float(len(mine))]
+            llist += mine + [mine[0] if mine else 0.0] * (-len(mine) % 4)
+        max_e, max_l = max(max_e, len(elems_c)), max(max_l, len(leaves_c))
+    while len(elist) % 4:
+        elist.append(0.0)
+    while len(llist) % 4:
+        llist.append(0.0)
+    if cells.max() >= F16_INT_MAX:
+        raise ValueError(f"grid offsets up to {cells.max():.0f}: not exact in f16 (max {F16_INT_MAX})")
+    off_cell = block(cells)
+    off_elist = block(np.array(elist) if elist else np.zeros(4))
+    off_llist = block(np.array(llist) if llist else np.zeros(4))
+
+    names = ("modes", "elements", "leaves", "cells", "element lists", "leaf lists")
+    block_sizes = {k: int(len(b)) for k, b in zip(names, blocks, strict=True)}
+    texels = np.concatenate(blocks)
+    raw = encode_texels(texels, "f16")
+    per_cell = [len(s) for s in grid["leaf_cells"]]
+    defines = {
+        "KB_PERIOD": f"{cfg.period:.1f}", "KB_RATE": f"{cfg.key_rate:.1f}",
+        "KB_KEYS": str(keys.shape[0]), "KB_MQ": str(MQ),
+        "KB_OFF_MODES": str(off_modes), "KB_OFF_ELEM": str(off_elem), "KB_ELEM_TEX": str(3 + 2 * MQ),
+        "KB_OFF_LEAF": str(off_leaf), "KB_OFF_CELL": str(off_cell), "KB_OFF_ELIST": str(off_elist),
+        "KB_OFF_LLIST": str(off_llist),
+        "KB_GRID_X0": f"{cfg.grid_x[0]:.4f}", "KB_GRID_Y0": f"{cfg.grid_y[0]:.4f}", "KB_CELL": f"{cfg.cell:.4f}",
+        "KB_GRID_NX": str(nx), "KB_GRID_NY": str(ny),
+        "KB_MAX_ELEMS": str(max(max_e, 1)), "KB_MAX_LEAVES": str(max(max_l, 1)),
+        # + 0.0: niente "-0.000000" nel layout
+        "KB_P1": "vec3({:.6f}, {:.6f}, {:.6f})".format(*(sun.b1 + 0.0)),
+        "KB_P2": "vec3({:.6f}, {:.6f}, {:.6f})".format(*(sun.b2 + 0.0)),
+        "KB_SUN": "vec3({:.6f}, {:.6f}, {:.6f})".format(*(sun.s + 0.0)),
+        "KB_BLUR": f"{cfg.sun_radius / sun.sz:.6f}",  # raggio della penombra nel fascio per metro di profondità
+    }
+    stats = {
+        "elements": E, "leaves": NL, "leaves_near": int(tree.near.sum()),
+        "texels": int(len(texels)), "bytes": len(raw), "gzip_bytes": len(gzip.compress(raw, 9)),
+        "b64_gzip_bytes": len(gzip.compress(base64.b64encode(raw), 9)), "blocks": block_sizes,
+        "modes": M, "pca_explained": pca["explained"],
+        "pca_error_px": {"worst_leaf": pca["err_max"], "rms": pca["err_rms"]},
+        "branch_motion_px": {"rms": pca["rms_px"], "max": pca["max_px"]},
+        "flutter_energy_captured": {"twist": float(cap_a.mean()), "swing": float(cap_b.mean())},
+        "flutter_rms_rad": {"twist": float(rec.alpha.std(axis=0).mean()), "swing": float(rec.beta.std(axis=0).mean())},
+        "loop_gap_rel": rec.seam,
+        "per_cell": {"max_elements": max_e, "max_leaves": max_l, "mean_leaves": float(np.mean(per_cell))},
+    }
+    return Bake(texels=texels, defines=defines, stats=stats)
+
+
+# ----------------------------------------------------------------------------------------- uscita
+def layout_glsl(cfg: SimConfig, defines: dict) -> str:
+    lines = [
+        "// Generato da scripts/komorebi_sim.py: non modificare a mano (rigenera con lo script).",
+        f"// seed {cfg.seed}, vento {cfg.wind} m/s, periodo {cfg.period} s. Offset in texel di dataAt().",
+    ]
+    lines += [f"#define {k} {v}" for k, v in defines.items()]
+    return "\n".join(lines) + "\n"
+
+
+def run(cfg: SimConfig) -> tuple[Tree, Record, Bake]:
+    rng = np.random.default_rng(cfg.seed)
+    sun = make_sun(cfg)
+    tree = build_tree(cfg, rng, sun)
+    wind = make_wind(cfg, rng, tree.n_elem, tree.n_leaf)
+    rec = simulate(cfg, tree, wind)
+    out = bake(cfg, tree, sun, rec)
+    out.stats["wind"] = {"mean": float(cfg.wind + wind.u.mean()), "max": float(cfg.wind + wind.u.max())}
+    return tree, rec, out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Wind and leaf physics for the komorebi scene, baked into a data block.")
+    ap.add_argument("--seed", type=int, default=SimConfig.seed)
+    ap.add_argument("--period", type=float, default=SimConfig.period, help="loop length in seconds (= timeline)")
+    ap.add_argument("--wind", type=float, default=SimConfig.wind, help="mean wind speed, m/s")
+    ap.add_argument("--out", type=Path, default=ROOT / "examples", help="folder for the data and layout files")
+    ap.add_argument("--report", type=Path, default=ROOT / "out" / "komorebi_sim.json")
+    args = ap.parse_args(argv)
+    cfg = SimConfig(seed=args.seed, period=args.period, wind=args.wind)
+    t0 = time.perf_counter()
+    _, _, out = run(cfg)
+    st = out.stats
+    print(f"simulated {st['elements']} branches/twigs and {st['leaves']} leaves in {time.perf_counter() - t0:.1f} s")
+    print(f"  wind: mean {st['wind']['mean']:.2f} m/s, gusts up to {st['wind']['max']:.2f} m/s")
+    gap = st["loop_gap_rel"]
+    print(f"  loop gap before closing (x std): branches {gap['theta']:.4f}, twist {gap['alpha']:.4f}, "
+          f"swing {gap['beta']:.4f}")
+    bm, pe = st["branch_motion_px"], st["pca_error_px"]
+    print(f"  branch motion: rms {bm['rms']:.1f} px, max {bm['max']:.1f} px (1080p); {st['modes']} modes, "
+          f"{100 * st['pca_explained']:.2f}% variance, error rms {pe['rms']:.2f} px, "
+          f"worst leaf {pe['worst_leaf']:.2f} px (weighted)")
+    fe, fr = st["flutter_energy_captured"], st["flutter_rms_rad"]
+    print(f"  leaf flutter: rms twist {fr['twist']:.3f} rad, swing {fr['swing']:.3f} rad; energy kept "
+          f"{100 * fe['twist']:.0f}% / {100 * fe['swing']:.0f}% (2 harmonics each)")
+    pc = st["per_cell"]
+    print(f"  grid: up to {pc['max_elements']} elements and {pc['max_leaves']} leaves per cell "
+          f"(mean {pc['mean_leaves']:.1f})")
+    print(f"  data: {st['texels']} texels, {st['bytes']} B ({st['gzip_bytes']} B gzip, {st['b64_gzip_bytes']} B "
+          f"as base64 gzip); texels per block {st['blocks']}")
+    if st["b64_gzip_bytes"] > cfg.max_data_b64_gzip:
+        print(f"error: data block {st['b64_gzip_bytes']} B (base64 gzip) > {cfg.max_data_b64_gzip} B budget: "
+              "nothing written", file=sys.stderr)
+        return 1
+    args.out.mkdir(parents=True, exist_ok=True)
+    write_data_bin(args.out / "komorebi.data.bin", out.texels, "f16")
+    (args.out / "komorebi_layout.glsl").write_text(layout_glsl(cfg, out.defines), encoding="utf-8", newline="\n")
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps({"config": asdict(cfg), "stats": st}, indent=2), encoding="utf-8")
+    print(f"  wrote {args.out / 'komorebi.data.bin'} and {args.out / 'komorebi_layout.glsl'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

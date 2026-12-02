@@ -138,6 +138,9 @@ Un payload può portare un blocco di numeri calcolati prima (una simulazione, un
   timeline); `build_payload` lo legge e lo codifica, `demogen.bundle.data.write_data_bin(path, texels, fmt)`
   scrive il file da un array numpy `(N, 4)`. Il gate di dimensione del payload (48 KB gzip) conta anche i dati.
 
+Esempio: `examples/web/komorebi.html`, dove `scripts/komorebi_sim.py` simula vento, rami e foglie e lo shader
+ridisegna le ombre dai ~6 000 texel che la simulazione produce.
+
 ## Embed 8bit stile sito (zero banda)
 
 Vedi `examples/web/8bit.html`: un `<demogen-player>` 320×180 (profilo retro,

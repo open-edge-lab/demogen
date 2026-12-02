@@ -98,6 +98,24 @@ Le pagine si possono pubblicare su GitHub Pages come sito statico (galleria; la 
   uv run demogen poster examples/edge_field.timeline.json --out examples/web
   ```
 
+- `komorebi.html` — **"komorebi"**, pagina autonoma (player e payload dentro l'HTML): ombre di foglie ovali
+  mosse dal vento su un muro d'intonaco in luce di golden hour. Il moto non lo inventa lo shader: lo calcola
+  `scripts/komorebi_sim.py` (vento periodico con raffiche e turbolenza congelata, rami e rametti come aste
+  smorzate con resistenza aerodinamica, torsione e oscillazione di ogni foglia con distacco di vortici) e lo
+  cuoce nel blocco dati `examples/komorebi.data.bin` (~6 000 texel f16: 10 modi principali a 10 fotogrammi
+  chiave al secondo, 2 armoniche di tremolio per foglia, geometria a riposo e griglia), che il player passa
+  allo shader come texture (`dataAt(i)`, chiave `data` della timeline). Loop di 32 s senza giunture, profilo
+  modern, payload ~37 KB gzip di cui ~33 KB di dati; poster `komorebi.poster.webp` (~22 KB), `max-dpr="1"`
+  perché è la scena più pesante della galleria. Sorgenti: `examples/komorebi.timeline.json` +
+  `examples/komorebi_common.glsl` + `examples/komorebi_layout.glsl` (generato) + `examples/komorebi.data.bin`
+  (generato) + `examples/shaders/komorebi_wall.glsl`. Per rigenerare dati, payload inline e poster:
+  ```bash
+  uv run python scripts/komorebi_sim.py --seed 7 --wind 2.4   # anche examples/komorebi_layout.glsl e out/komorebi_sim.json
+  uv run demogen bundle examples/komorebi.timeline.json --out out/kb
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('out/kb/komorebi.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"wall\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run demogen poster examples/komorebi.timeline.json --out examples/web
+  ```
+
 - `dead-channel.html` — **"dead channel"**, pagina autonoma (player e payload dentro l'HTML): un
   monoscopio anni '80 originale (canale "DEMOGEN TV", nessun marchio reale) su un tubo CRT curvo, che a
   mezzanotte viene bucato da un hacker. Quattro scene a 90 BPM, loop di 85 s senza giunture: il monoscopio
