@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { Compositor } from "../src/compositor";
 import { isSoftwareRenderer } from "../src/gl";
 import { buildFragment, buildHeader } from "../src/programs";
 
@@ -60,5 +61,40 @@ describe("isSoftwareRenderer", () => {
   it("non marchia le GPU reali come software", () => {
     expect(isSoftwareRenderer("Apple M3 Pro")).toBe(false);
     expect(isSoftwareRenderer("ANGLE (Intel, Intel(R) UHD Graphics 620, Direct3D11)")).toBe(false);
+  });
+});
+
+describe("Compositor.setData", () => {
+  // solo le chiamate che setData fa: niente contesto vero
+  function fakeGl() {
+    const calls: { x: number; y: number; w: number; src: number }[] = [];
+    const gl = {
+      TEXTURE0: 0x84c0, TEXTURE7: 0x84c7, TEXTURE_2D: 0x0de1, RGBA: 0x1908, FLOAT: 0x1406,
+      activeTexture: () => {}, bindTexture: () => {},
+      texSubImage2D: (_t: number, _l: number, x: number, y: number, w: number, h: number, _f: number, _ty: number,
+        _v: Float32Array, src: number) => {
+        expect(h).toBe(1);
+        calls.push({ x, y, w, src });
+      },
+    };
+    return { gl, calls };
+  }
+
+  it("riscrive i texel da offset in poi, spezzando sulle righe da 1024", () => {
+    const { gl, calls } = fakeGl();
+    const values = new Float32Array(4 * 1500);
+    Compositor.prototype.setData.call({ gl, data: {} } as unknown as Compositor, 900, values);
+    // 124 texel in fondo alla riga 0, 1024 della riga 1, gli ultimi 352 nella riga 2
+    expect(calls).toEqual([
+      { x: 900, y: 0, w: 124, src: 0 },
+      { x: 0, y: 1, w: 1024, src: 4 * 124 },
+      { x: 0, y: 2, w: 352, src: 4 * 1148 },
+    ]);
+  });
+
+  it("senza blocco dati non fa niente", () => {
+    const { gl, calls } = fakeGl();
+    Compositor.prototype.setData.call({ gl, data: null } as unknown as Compositor, 0, new Float32Array(8));
+    expect(calls).toEqual([]);
   });
 });

@@ -53,7 +53,7 @@ Piattaforme di sviluppo: **macOS (Apple Silicon)** e Linux. Il rendering passa s
 - **Consumo contenuto**: gate sul carico medio della GPU, frame rate limitato al target anche sugli schermi a 120 Hz, modalità `eco` per le demo inserite nelle pagine, stima del carico nel report.
 - **Avvio rapido**: primo frame entro ~1,5 s sulla macchina di sviluppo; l'audio oltre i primi secondi si calcola in background mentre la demo è già partita.
 - **Embedding** in qualunque sito: `<demogen-player src="x.demo">`, un solo script del player condiviso da tutte le demo della pagina.
-- **Peso**: player core ≤ 14 KB min+gzip (12 KB fino all'embed web del 2026-11-28); payload tipico ≤ 48 KB gzip; classe 64k (HTML standalone ≤ 64 KiB su disco) raggiungibile.
+- **Peso**: player core ≤ 14,5 KB min+gzip (12 KB fino all'embed web del 2026-11-28, 14 KB fino al canale dati del 2026-12-02); payload tipico ≤ 48 KB gzip; classe 64k (HTML standalone ≤ 64 KiB su disco) raggiungibile.
 - Interamente procedurale: nessuna texture, nessun asset esterno, nessun modello generativo di immagini/video.
 - **Tempo puro**: ogni frame dipende solo da `t` → seek, loop, scrub e sincronia col beat gratuiti; nessuno stato tra frame.
 - Iterazione automatica: scrittura → compilazione → probe → critica → revisione, con budget controllato (iterazioni, costo, tempo).
@@ -439,7 +439,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) { ... }
 ## 6. Player web
 
 ### 6.1 Budget di dimensione
-- `demogen-player.min.js` (core: elemento, contesto, programmi, timeline, compositor, post, audio, qualità, formato) **≤ 14 KB min+gzip** (12 KB prima dell'embed web), controllato in CI (metafile di esbuild + gzip).
+- `demogen-player.min.js` (core: elemento, contesto, programmi, timeline, compositor, post, audio, qualità, formato) **≤ 14,5 KB min+gzip** (12 KB prima dell'embed web, 14 KB prima del canale dati), controllato in CI (metafile di esbuild + gzip).
 - `bench` e `harness` sono moduli separati e non pesano sul core.
 - Nessuna dipendenza runtime, nessun framework.
 

@@ -121,13 +121,20 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   chiave al secondo, 2 armoniche di tremolio per foglia, geometria a riposo e griglia), che il player passa
   allo shader come texture (`dataAt(i)`, chiave `data` della timeline). Loop di 32 s senza giunture, profilo
   modern, payload ~37 KB gzip di cui ~33 KB di dati; poster `komorebi.poster.webp` (~22 KB), `max-dpr="1"`
-  perché è la scena più pesante della galleria. Sorgenti: `examples/komorebi.timeline.json` +
-  `examples/komorebi_common.glsl` + `examples/komorebi_layout.glsl` (generato) + `examples/komorebi.data.bin`
-  (generato) + `examples/shaders/komorebi_wall.glsl`. Per rigenerare dati, payload inline e poster:
+  perché è la scena più pesante della galleria. Nella pagina il vento è anche dal vivo: `komorebi-live.js`
+  (~8 KB gzip) rifà la fisica dello script a 240 passi al secondo con i dati dell'albero inline in
+  `<script id="kb-live">` (da `examples/komorebi.live.json`, ~20 KB gzip), e il pannello in basso a sinistra
+  regola vento (0–6 m/s) e luce (30–150%). A ogni fotogramma la pagina riscrive con `Player.setData` gli stessi
+  record che lo shader legge (angoli dei rami, posa delle foglie, griglia, intensità del sole); senza la pagina
+  resta il loop registrato. Sorgenti: `examples/komorebi.timeline.json` + `examples/komorebi_common.glsl` +
+  `examples/komorebi_layout.glsl` (generato) + `examples/komorebi.data.bin` (generato) +
+  `examples/komorebi.live.json` (generato) + `examples/shaders/komorebi_wall.glsl` + `komorebi-live.js`. Per
+  rigenerare dati, payload e albero inline e poster:
   ```bash
-  uv run python scripts/komorebi_sim.py --seed 7 --wind 2.4   # anche examples/komorebi_layout.glsl e out/komorebi_sim.json
+  uv run python scripts/komorebi_sim.py --seed 7 --wind 2.4   # anche komorebi_layout.glsl, komorebi.live.json e out/komorebi_sim.json
   uv run demogen bundle examples/komorebi.timeline.json --out out/kb
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('out/kb/komorebi.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"wall\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('examples/komorebi.live.json').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<script type=\"application/json\" id=\"kb-live\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
   uv run demogen poster examples/komorebi.timeline.json --out examples/web
   ```
 

@@ -138,8 +138,17 @@ Un payload può portare un blocco di numeri calcolati prima (una simulazione, un
   timeline); `build_payload` lo legge e lo codifica, `demogen.bundle.data.write_data_bin(path, texels, fmt)`
   scrive il file da un array numpy `(N, 4)`. Il gate di dimensione del payload (48 KB gzip) conta anche i dati.
 
+- **Dati riscritti dalla pagina**: `player.setData(offset, values)` riscrive i texel da `offset` in poi
+  (`Float32Array`, 4 valori per texel, anche a cavallo delle righe; con `f16` la conversione la fa la GPU). Così
+  una pagina che calcola qualcosa dal vivo aggiorna i numeri che la scena legge, a ogni fotogramma se serve.
+  Vale fino al prossimo `load()`: dopo una perdita di contesto tornano i dati del payload, quindi chi scrive a
+  ogni fotogramma li rimette da sé. Con il custom element il `Player` è `element.player`, pronto all'evento
+  `demogen-ready`; in pausa il player non ridisegna, e un `seek(player.currentTime())` mostra i dati nuovi.
+
 Esempio: `examples/web/komorebi.html`, dove `scripts/komorebi_sim.py` simula vento, rami e foglie e lo shader
-ridisegna le ombre dai ~6 000 texel che la simulazione produce.
+ridisegna le ombre dai ~6 500 texel che la simulazione produce. Nella pagina la stessa fisica gira anche dal vivo
+(`examples/web/komorebi-live.js`): il pannello cambia vento e luce e la pagina riscrive con `setData` la posa di
+rami e foglie e la griglia a ogni fotogramma.
 
 ## Embed 8bit stile sito (zero banda)
 
@@ -152,7 +161,7 @@ Per mostrarlo nel tuo sito copia solo due file: `demogen-player.esm.js` e il
 
 | Export | Note |
 | --- | --- |
-| `Player` | `new Player(canvas, payload, opts)`; `load/play/pause/stop/seek/setLoop/dispose`, `isPlaying`, `suspended`, `loop`, `ended`, `volume`, `muted`, `hasAudio`, `targetFps`, `maxDpr`, `currentTime()`, `gl`, `durationS` |
+| `Player` | `new Player(canvas, payload, opts)`; `load/play/pause/stop/seek/setLoop/dispose`, `setData(offset, values)`, `isPlaying`, `suspended`, `loop`, `ended`, `volume`, `muted`, `hasAudio`, `targetFps`, `maxDpr`, `currentTime()`, `gl`, `durationS` |
 | `DemogenPlayerElement` | custom element `<demogen-player>` (auto-registrato se c'è DOM) |
 | `parsePayload` / `textToUniform` / `textByteLength` | validazione payload `.demo` (max 1 MB, bpm/bars > 0); testo scroller in byte UTF-8 (max 256) |
 | `PlaybackClock` | clock puro play/pause/seek/loop (usato dal player, testabile senza DOM) |

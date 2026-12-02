@@ -52,6 +52,12 @@ from demogen.bundle.data import encode_texels, write_data_bin
 
 ROOT = Path(__file__).resolve().parents[1]
 RHO = 1.2  # densità dell'aria, kg/m³
+CD = 0.6  # coefficiente di resistenza di rami e chioma
+# oltre STIFF_FROM rad un ramo si irrigidisce: K·(1 + ((|θ| - STIFF_FROM) / STIFF_WIDTH)²). Nel loop a 2,4 m/s
+# quasi non entra in gioco; col vento forte della pagina tiene gli angoli dove la cinematica linearizzata
+# dello shader (punta spostata di r × L) resta credibile
+STIFF_FROM = 0.25
+STIFF_WIDTH = 0.1
 PX_PER_M = 1080.0  # il muro inquadrato è alto 1 m: a 1080p un metro è 1080 px
 F16_INT_MAX = 2048  # interi esatti in half float
 
@@ -83,6 +89,10 @@ class SimConfig:
     grid_y: tuple[float, float] = (-0.525, 0.525)
     cell: float = 0.075
     max_data_b64_gzip: int = 43_500  # B: dati in base64 compressi; con lo shader il payload sta sotto i 48 KB gzip
+    # vento dal vivo (examples/web/komorebi.html): la pagina simula con lo stesso modello e riscrive nel blocco
+    # dati elementi, foglie e griglia del fotogramma; senza la pagina la scena gira sul loop registrato
+    live_wind_max: float = 6.0  # m/s, il massimo del cursore del vento
+    live_capacity: float = 1.6  # posto negli elenchi della griglia dal vivo, sul più lungo visto nel loop
 
 
 # ----------------------------------------------------------------------------------------- geometria
@@ -402,7 +412,7 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
     dt = cfg.dt
     E, NL = tree.n_elem, tree.n_leaf
     U0 = wind.U0
-    cd = 0.6
+    cd = CD
 
     # stato degli elementi; la riga E è il "genitore" fermo delle radici
     th = np.zeros((E, 2))
@@ -439,7 +449,7 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
     cycles = fs.sum(axis=0) * dt
     fs *= np.maximum(np.round(cycles), 1.0) / cycles
     shed = np.cumsum(2 * np.pi * fs * dt, axis=0)
-    psi = np.random.default_rng(cfg.seed + 101).uniform(0.0, 2 * np.pi, NL)
+    psi = shed_phase(cfg, NL)
 
     al, ald, be, bed = (np.zeros(NL) for _ in range(4))
     wa, wb, zl = tree.omega_a, tree.omega_b, tree.zeta_l
@@ -470,7 +480,8 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
             a_frame = aB[idx] + _cross(rdd[p], c["half"])
             Q = np.column_stack([c["arm"] * _dot(F, c["n1"]) - c["mh"] * _dot(a_frame, c["n1"]),
                                  c["arm"] * _dot(F, c["n2"]) - c["mh"] * _dot(a_frame, c["n2"])])
-            thdd = (Q - c["K"] * th[idx] - c["C"] * thd[idx]) / c["I"]
+            stiff = 1.0 + (np.maximum(np.hypot(th[idx, 0], th[idx, 1]) - STIFF_FROM, 0.0) / STIFF_WIDTH) ** 2
+            thdd = (Q - c["K"] * stiff[:, None] * th[idx] - c["C"] * thd[idx]) / c["I"]
             thd[idx] += thdd * dt
             th[idx] += thd[idx] * dt
             r[idx] = r[p] + th[idx, :1] * c["a1"] + th[idx, 1:] * c["a2"]
@@ -504,6 +515,11 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
     rec = Record(theta=theta, alpha=alpha, beta=beta)
     rec.seam = close_loop(rec)
     return rec
+
+
+def shed_phase(cfg: SimConfig, n_leaf: int) -> np.ndarray:
+    """Sfasamento fra la portanza e la resistenza del distacco di vortici, per foglia (lo usa anche la pagina)."""
+    return np.random.default_rng(cfg.seed + 101).uniform(0.0, 2 * np.pi, n_leaf)
 
 
 def close_loop(rec: Record) -> dict:
@@ -554,6 +570,7 @@ class Bake:
     texels: np.ndarray  # (N, 4)
     defines: dict
     stats: dict
+    live: dict  # parametri per la simulazione dal vivo della pagina (examples/komorebi.live.json)
 
 
 def _catmull_rom(keys: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -686,6 +703,103 @@ def build_grid(cfg: SimConfig, tree: Tree, sun: Sun, theta: np.ndarray, leaf_c: 
     return dict(nx=nx, ny=ny, leaf_cells=leaf_cells, elem_cells=elem_cells)
 
 
+def elem_rank(tree: Tree) -> np.ndarray:
+    """Posto di ogni elemento negli elenchi di una cella: ogni ramo seguito dai suoi rametti, così lo shader
+    ricostruisce un genitore una volta sola (le foglie seguono lo stesso ordine)."""
+    E = tree.n_elem
+    root = np.where(tree.parent < E, tree.parent, np.arange(E))
+    order = sorted(range(E), key=lambda k: (int(root[k]), int(tree.level[k]), k))
+    rank = np.empty(E, dtype=int)
+    rank[order] = np.arange(E)
+    return rank
+
+
+def grid_lists(tree: Tree, grid: dict) -> dict:
+    """Elenchi della griglia nel formato dello shader. Per cella un texel (texel dell'elenco elementi, quanti,
+    texel dell'elenco foglie, quante); elementi a coppie (indice, foglie nella cella), due per texel; foglie a
+    gruppi di 4 per elemento (un texel: quattro letture indipendenti), il gruppo finale completato con la prima
+    foglia (lo shader le scarta). Ogni elenco parte a inizio texel. La pagina di komorebi rifà la stessa cosa
+    in JavaScript per il fotogramma corrente (examples/web/komorebi-live.js)."""
+    rank = elem_rank(tree)
+    nc = grid["nx"] * grid["ny"]
+    elist: list[float] = []
+    llist: list[float] = []
+    cells = np.zeros((nc, 4))
+    max_e = max_l = 0
+    for c in range(nc):
+        leaves_c = sorted(grid["leaf_cells"][c], key=lambda i: (rank[int(tree.leaf_elem[i])], i))
+        elems_c = sorted(grid["elem_cells"][c] | {int(tree.leaf_elem[i]) for i in leaves_c}, key=lambda k: rank[k])
+        cells[c] = [len(elist) // 4, len(elems_c), len(llist) // 4, len(leaves_c)]
+        for k in elems_c:
+            mine = [float(i) for i in leaves_c if tree.leaf_elem[i] == k]
+            elist += [float(k), float(len(mine))]
+            llist += mine + [mine[0] if mine else 0.0] * (-len(mine) % 4)
+        elist += [0.0] * (-len(elist) % 4)
+        max_e, max_l = max(max_e, len(elems_c)), max(max_l, len(leaves_c))
+    return dict(cells=cells, elist=np.array(elist or [0.0] * 4).reshape(-1, 4),
+                llist=np.array(llist or [0.0] * 4).reshape(-1, 4), max_e=max_e, max_l=max_l)
+
+
+def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, layout: dict) -> dict:
+    """Tutto quello che serve alla pagina per simulare dal vivo lo stesso albero (examples/web/komorebi-live.js):
+    il modello è quello di simulate, il vento è generato dal vivo (non periodico) con la velocità del cursore.
+    A ogni fotogramma la pagina riscrive i record che lo shader legge già (elementi, foglie, griglia): angoli
+    dei rami nel carico del modo costante, posa esatta di ogni foglia con le armoniche a zero. `state0` è lo
+    stato all'istante 0 del loop (velocità dalle differenze finite): la simulazione parte dalla posa del poster.
+    Numeri arrotondati (0,1 mm, 1e-4 sui versori, 5 cifre significative sulle costanti): la pagina li porta
+    inline."""
+    def r(a: np.ndarray | float, nd: int = 4) -> list | float:
+        out = np.round(np.asarray(a, dtype=np.float64), nd) + 0.0
+        return out.tolist()
+
+    def g(a: np.ndarray) -> list:  # costanti fisiche (inerzie anche da 1e-6): 5 cifre significative
+        return [float(f"{x:.5g}") for x in np.asarray(a, dtype=np.float64)]
+
+    h = math.radians(cfg.wind_heading)
+    dir_u = np.array([math.cos(h), 0.0, -math.sin(h)])
+    dir_v = np.array([0.0, 1.0, 0.0])
+    a1, a2 = rot_axes(tree)
+    E = tree.n_elem
+    return {
+        "about": "Generated by scripts/komorebi_sim.py: the tree and the wind model of the komorebi scene, for the "
+                 "live simulation of examples/web/komorebi.html. Do not edit by hand.",
+        "seed": cfg.seed, "dt": cfg.dt, "wind": cfg.wind, "wind_max": cfg.live_wind_max,
+        "turbulence": cfg.turbulence, "gust_rate": cfg.gusts / cfg.period, "rho": RHO, "cd": CD,
+        "stiff": [STIFF_FROM, STIFF_WIDTH],
+        "dir_u": r(dir_u, 6), "dir_v": r(dir_v, 6), "dir_w": r(np.cross(dir_u, dir_v), 6),
+        "sun": {"P": r(sun.P, 6), "Minv": r(sun.Minv, 6), "blur": r(cfg.sun_radius / sun.sz, 8)},
+        "grid": {"x0": cfg.grid_x[0], "y0": cfg.grid_y[0], "cell": cfg.cell, "nx": layout.pop("nx"),
+                 "ny": layout.pop("ny")},
+        "layout": {k: int(v) for k, v in layout.items()},
+        "elem": {
+            "parent": [int(p) if p < E else -1 for p in tree.parent], "level": tree.level.tolist(),
+            "rank": elem_rank(tree).tolist(), "B0": r(tree.B0), "d0": r(tree.d0), "L": r(tree.L),
+            "n1": r(tree.n1), "n2": r(tree.n2), "a1": r(a1), "a2": r(a2), "omega": g(tree.omega),
+            "zeta": g(tree.zeta), "mass": g(tree.mass), "inertia": g(tree.inertia), "area": g(tree.area),
+            "cp": r(tree.cp), "half_thick": r(tree.half_thick, 5),
+        },
+        "leaf": {  # w = n × t
+            "elem": tree.leaf_elem.tolist(), "Y": r(tree.Y), "t": r(tree.t), "n": r(tree.n),
+            "center": r(tree.center), "half_len": r(tree.half_len), "half_wid": r(tree.half_wid),
+            "chord": r(tree.chord), "omega_a": g(tree.omega_a), "omega_b": g(tree.omega_b), "zeta": g(tree.zeta_l),
+            "sign": tree.twist_sign.astype(int).tolist(), "psi": r(shed_phase(cfg, tree.n_leaf), 3),
+        },
+        "state0": {
+            "th": r(rec.theta[0], 5), "thd": r((rec.theta[1] - rec.theta[0]) / cfg.dt, 4),
+            "al": r(rec.alpha[0]), "ald": r((rec.alpha[1] - rec.alpha[0]) / cfg.dt, 3),
+            "be": r(rec.beta[0]), "bed": r((rec.beta[1] - rec.beta[0]) / cfg.dt, 3),
+        },
+        # statistiche del loop (deviazione standard media per livello e per foglia): il test della pagina
+        # confronta con queste la simulazione dal vivo allo stesso vento
+        "ref": {
+            "theta_std": [float(f"{rec.theta[:, tree.level == lv].std(axis=0).mean():.5g}")
+                          for lv in range(int(tree.level.max()) + 1)],
+            "alpha_std": float(f"{rec.alpha.std(axis=0).mean():.5g}"),
+            "beta_std": float(f"{rec.beta.std(axis=0).mean():.5g}"),
+        },
+    }
+
+
 def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     pca = pca_modes(cfg, tree, sun, rec)
     M = pca["M"]
@@ -753,40 +867,35 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     theta_shader = (_catmull_rom(pca["modes"], u) @ pca["loadings"] + pca["mean"]).reshape(len(u), E, 2)
     grid = build_grid(cfg, tree, sun, theta_shader, leaf_c, reach)
     nx, ny = grid["nx"], grid["ny"]
-    elist: list[float] = []
-    llist: list[float] = []
-    cells = np.zeros((nx * ny, 4))
-    max_e = max_l = 0
-    # ordine degli elementi in una cella: ogni ramo seguito dai suoi rametti, così lo shader ricostruisce un
-    # genitore una volta sola; le foglie seguono lo stesso ordine (lo shader le consuma elemento per elemento)
-    root = np.where(tree.parent < E, tree.parent, np.arange(E))
-    order = {int(k): (int(root[k]), int(tree.level[k]), int(k)) for k in range(E)}
-    for c in range(nx * ny):
-        leaves_c = sorted(grid["leaf_cells"][c], key=lambda i: (order[int(tree.leaf_elem[i])], i))
-        elems_c = sorted(grid["elem_cells"][c] | {int(tree.leaf_elem[i]) for i in leaves_c}, key=order.get)
-        # ogni elenco parte a inizio texel: lo shader legge 2 elementi (xy, zw) per texel e le foglie di un
-        # elemento a gruppi di 4 (un texel: quattro letture indipendenti)
-        while len(elist) % 4:
-            elist.append(0.0)
-        while len(llist) % 4:
-            llist.append(0.0)
-        cells[c] = [len(elist) // 4, len(elems_c), len(llist) // 4, len(leaves_c)]
-        for k in elems_c:
-            mine = [float(i) for i in leaves_c if tree.leaf_elem[i] == k]
-            elist += [float(k), float(len(mine))]
-            llist += mine + [mine[0] if mine else 0.0] * (-len(mine) % 4)
-        max_e, max_l = max(max_e, len(elems_c)), max(max_l, len(leaves_c))
-    while len(elist) % 4:
-        elist.append(0.0)
-    while len(llist) % 4:
-        llist.append(0.0)
-    if cells.max() >= F16_INT_MAX:
-        raise ValueError(f"grid offsets up to {cells.max():.0f}: not exact in f16 (max {F16_INT_MAX})")
-    off_cell = block(cells)
-    off_elist = block(np.array(elist) if elist else np.zeros(4))
-    off_llist = block(np.array(llist) if llist else np.zeros(4))
+    gl = grid_lists(tree, grid)
+    cells, max_e, max_l = gl["cells"], gl["max_e"], gl["max_l"]
 
-    names = ("modes", "elements", "leaves", "cells", "element lists", "leaf lists")
+    # dal vivo (examples/web/komorebi.html) la pagina riscrive elementi, foglie e griglia a ogni fotogramma:
+    # la griglia di una posa sola, con la posa esatta delle foglie (portata = mezza lunghezza). Gli elenchi
+    # hanno posto per live_capacity volte il più lungo visto nelle pose del loop (a 2,5 Hz), entro i 2048
+    # texel interi esatti in f16
+    tight = tree.half_len + 0.001
+    frames = []
+    for i in range(0, n_steps, 4 * stride):
+        t_i = _rotate_frame(tree, rec.alpha[i], rec.beta[i])[0]
+        frames.append(grid_lists(tree, build_grid(cfg, tree, sun, rec.theta[i][None],
+                                                  tree.Y + tree.center[:, None] * t_i, tight)))
+    frame_e = max(len(f["elist"]) for f in frames)
+    frame_l = max(len(f["llist"]) for f in frames)
+    cap_e = max(len(gl["elist"]), min(math.ceil(cfg.live_capacity * frame_e), F16_INT_MAX - 1))
+    cap_l = max(len(gl["llist"]), min(math.ceil(cfg.live_capacity * frame_l), F16_INT_MAX - 1))
+    if max(cells.max(), cap_e, cap_l) >= F16_INT_MAX:
+        raise ValueError(f"grid offsets up to {max(cells.max(), cap_e, cap_l):.0f}: not exact in f16 "
+                         f"(max {F16_INT_MAX})")
+    max_e_live = max(f["max_e"] for f in frames)
+    max_elems = max(max_e, max_e_live + 2)  # margine: con vento forte le pose si spostano
+    off_cell = block(cells)
+    off_elist = block(np.vstack([gl["elist"], np.zeros((cap_e - len(gl["elist"]), 4))]))
+    off_llist = block(np.vstack([gl["llist"], np.zeros((cap_l - len(gl["llist"]), 4))]))
+    # 5. controllo: (intensità del sole, -, -, -); la pagina lo cambia col cursore della luce
+    off_ctrl = block(np.array([[1.0, 0.0, 0.0, 0.0]]))
+
+    names = ("modes", "elements", "leaves", "cells", "element lists", "leaf lists", "control")
     block_sizes = {k: int(len(b)) for k, b in zip(names, blocks, strict=True)}
     texels = np.concatenate(blocks)
     raw = encode_texels(texels, "f16")
@@ -796,10 +905,10 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
         "KB_KEYS": str(keys.shape[0]), "KB_MQ": str(MQ),
         "KB_OFF_MODES": str(off_modes), "KB_OFF_ELEM": str(off_elem), "KB_ELEM_TEX": str(3 + 2 * MQ),
         "KB_OFF_LEAF": str(off_leaf), "KB_OFF_CELL": str(off_cell), "KB_OFF_ELIST": str(off_elist),
-        "KB_OFF_LLIST": str(off_llist),
+        "KB_OFF_LLIST": str(off_llist), "KB_CTRL": str(off_ctrl),
         "KB_GRID_X0": f"{cfg.grid_x[0]:.4f}", "KB_GRID_Y0": f"{cfg.grid_y[0]:.4f}", "KB_CELL": f"{cfg.cell:.4f}",
         "KB_GRID_NX": str(nx), "KB_GRID_NY": str(ny),
-        "KB_MAX_ELEMS": str(max(max_e, 1)), "KB_MAX_LEAVES": str(max(max_l, 1)),
+        "KB_MAX_ELEMS": str(max(max_elems, 1)), "KB_MAX_LEAVES": str(max(max_l, 1)),
         # + 0.0: niente "-0.000000" nel layout
         "KB_P1": "vec3({:.6f}, {:.6f}, {:.6f})".format(*(sun.b1 + 0.0)),
         "KB_P2": "vec3({:.6f}, {:.6f}, {:.6f})".format(*(sun.b2 + 0.0)),
@@ -817,8 +926,15 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
         "flutter_rms_rad": {"twist": float(rec.alpha.std(axis=0).mean()), "swing": float(rec.beta.std(axis=0).mean())},
         "loop_gap_rel": rec.seam,
         "per_cell": {"max_elements": max_e, "max_leaves": max_l, "mean_leaves": float(np.mean(per_cell))},
+        "live_grid": {"element_texels": int(frame_e), "leaf_texels": int(frame_l), "capacity": [cap_e, cap_l],
+                      "max_elements": int(max_e_live),
+                      "mean_leaves": float(np.mean([f["cells"][:, 3].mean() for f in frames]))},
     }
-    return Bake(texels=texels, defines=defines, stats=stats)
+    live = live_spec(cfg, tree, sun, rec, dict(
+        elem=off_elem, elem_tex=3 + 2 * MQ, mq=MQ, const_mode=M, leaf=off_leaf, leaf_tex=7, cells=off_cell,
+        elist=off_elist, elist_cap=cap_e, llist=off_llist, llist_cap=cap_l, ctrl=off_ctrl,
+        max_elems=max(max_elems, 1), max_leaves=max(max_l, 1), nx=nx, ny=ny))
+    return Bake(texels=texels, defines=defines, stats=stats, live=live)
 
 
 # ----------------------------------------------------------------------------------------- uscita
@@ -878,9 +994,16 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     write_data_bin(args.out / "komorebi.data.bin", out.texels, "f16")
     (args.out / "komorebi_layout.glsl").write_text(layout_glsl(cfg, out.defines), encoding="utf-8", newline="\n")
+    # per la pagina (vento dal vivo): JSON compatto, la pagina lo porta inline (examples/web/README.md)
+    (args.out / "komorebi.live.json").write_text(json.dumps(out.live, separators=(",", ":")) + "\n",
+                                                 encoding="utf-8", newline="\n")
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps({"config": asdict(cfg), "stats": st}, indent=2), encoding="utf-8")
-    print(f"  wrote {args.out / 'komorebi.data.bin'} and {args.out / 'komorebi_layout.glsl'}")
+    lg = st["live_grid"]
+    print(f"  live grid (one pose): {lg['element_texels']} + {lg['leaf_texels']} list texels, room for "
+          f"{lg['capacity'][0]} + {lg['capacity'][1]}; up to {lg['max_elements']} elements per cell")
+    print(f"  wrote {args.out / 'komorebi.data.bin'}, {args.out / 'komorebi_layout.glsl'} and "
+          f"{args.out / 'komorebi.live.json'}")
     return 0
 
 

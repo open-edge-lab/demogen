@@ -277,7 +277,14 @@ function renderAudioB64(opts: { t0: number; blocks: number }): { sr: number; ms:
   return { sr: a.sampleRateHz, ms, data: btoa(bin) };
 }
 
+/** Riscrive texel del blocco dati (Player.setData): i test delle scene che la pagina aggiorna dal vivo. */
+function setData(opts: { offset: number; values: number[] }): void {
+  if (!current) throw new Error("call load() first");
+  current.player.setData(opts.offset, new Float32Array(opts.values));
+}
+
 const api = {
-  load, capture, cellSequence, cellSequenceB64, stats, profile, info, state, renderAudio, renderAudioB64, stillTile,
+  load, setData, capture, cellSequence, cellSequenceB64, stats, profile, info, state, renderAudio, renderAudioB64,
+  stillTile,
 };
 (window as unknown as { __demogen: typeof api }).__demogen = api;

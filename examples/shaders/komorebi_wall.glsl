@@ -9,6 +9,9 @@
 //   disco largo quanto la distanza dal muro × il raggio del sole: le foglie lontane fanno chiazze
 //   morbide e le immagini del sole fra i buchi, quelle del ramo vicino sagome nitide.
 // Unità: metri sul muro, alto 1 m nell'inquadratura, origine al centro. Loop di KB_PERIOD secondi.
+// Dal vivo (examples/web/komorebi.html) la pagina simula il vento e riscrive a ogni fotogramma gli stessi
+// record: l'angolo di ogni ramo nel carico del modo costante, la posa esatta di ogni foglia con le armoniche
+// a zero, la griglia della posa. Lo shader non cambia: legge sempre e solo il blocco dati.
 
 const float KB_TAU = 6.28318530718;
 
@@ -228,7 +231,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float ndl = max(dot(nrm, KB_SUN), 0.0);
     float fall = 1.0 - 0.22 * smoothstep(-0.9, 1.0, p.x + 0.25 * p.y);   // il fascio è più caldo a sinistra
     vec3 albedo = KB_PLASTER * (0.93 + 0.07 * stain + 0.06 * h);
-    vec3 sun = KB_SUNLIGHT * ndl * fall * trans;
+    // intensità del sole dal texel di controllo: 1 nel loop registrato, la pagina la cambia col cursore
+    vec3 sun = KB_SUNLIGHT * dataAt(KB_CTRL).x * ndl * fall * trans;
     vec3 amb = KB_SKY * (0.9 + 0.3 * nrm.y) + KB_BOUNCE * (0.55 - 0.45 * p.y);
     vec3 col = albedo * (sun + amb);
 

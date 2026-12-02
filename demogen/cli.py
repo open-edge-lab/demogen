@@ -140,7 +140,7 @@ def bundle(
     print(f"demo: {sizes['paths']['demo']}  ({sizes['demo']['raw']} B, "
           f"gzip {sizes['demo']['gzip']} B)")
     print(f"html: {sizes['paths']['html']}  ({sizes['html']['raw']} B)")
-    print(f"player core gzip: {sizes['player_core_gz']} B (budget 14336 B)")
+    print(f"player core gzip: {sizes['player_core_gz']} B (budget 14848 B)")
 
 
 @app.command()

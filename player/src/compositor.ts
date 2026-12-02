@@ -215,6 +215,22 @@ export class Compositor {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  /** Riscrive i texel del blocco dati da `offset` in poi (4 valori ciascuno), anche a cavallo delle righe. */
+  setData(offset: number, v: Float32Array): void {
+    const gl = this.gl;
+    if (!this.data) return;
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, this.data);
+    for (let i = 0, n = v.length >> 2; i < n;) {
+      const x = (offset + i) & 1023;
+      const k = Math.min(n - i, 1024 - x);
+      // FLOAT va bene anche per una texture RGBA16F: la conversione la fa la GPU
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, (offset + i) >> 10, k, 1, gl.RGBA, gl.FLOAT, v, i * 4);
+      i += k;
+    }
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   dispose(): void {
     deleteFBO(this.gl, this.fboA);
     deleteFBO(this.gl, this.fboB);

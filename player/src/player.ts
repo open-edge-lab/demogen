@@ -524,6 +524,13 @@ export class Player {
     return !!this.payload.audio;
   }
 
+  /** Riscrive i texel del blocco dati da `offset` in poi (RGBA, 4 valori per texel): una pagina che calcola
+   *  dal vivo (komorebi: il vento simulato nella pagina) aggiorna i numeri che la scena legge con dataAt.
+   *  Vale fino al prossimo load(): dopo una perdita di contesto tornano i dati del payload. */
+  setData(offset: number, values: Float32Array): void {
+    this.compositor?.setData(offset, values);
+  }
+
   captureDataURL(t: number): string {
     if (this.opts.autoResize !== false) this.resize();
     this.renderFrameAt(t);
