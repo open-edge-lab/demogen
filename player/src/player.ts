@@ -7,8 +7,8 @@
 import { AudioEngine, buildAudioHeader, buildAudioFragment } from "./audio";
 import { PlaybackClock } from "./clock";
 import { Compositor, RenderEnv } from "./compositor";
-import { DemoPayload, parsePayload, textByteLength, textToUniform } from "./format";
-import { createGL, DemogenInfo, FBO, isSoftwareRenderer, rendererInfo } from "./gl";
+import { decodeData, DemoPayload, parsePayload, textByteLength, textToUniform } from "./format";
+import { createDataTexture, createGL, DemogenInfo, FBO, isSoftwareRenderer, rendererInfo } from "./gl";
 import { InputTracker, usesInputs } from "./inputs";
 import { BloomParams, Post } from "./post";
 import { buildHeader, CompiledProgram, compileAll, detectMap, SceneDef } from "./programs";
@@ -70,6 +70,7 @@ export class Player {
   private progs = new Map<string, CompiledProgram>();
   private text: Int32Array;
   private textLen: number;
+  private dataTexels: Uint16Array | Float32Array | null;
   private flashLimit: number;
   private minScale: number;
   private rafId = 0;
@@ -123,6 +124,7 @@ export class Player {
     this.clock = new PlaybackClock(() => performance.now(), this.durationS, !!this.payload.meta.loop);
     this.text = textToUniform(this.payload.text);
     this.textLen = textByteLength(this.payload.text);
+    this.dataTexels = this.payload.data ? decodeData(this.payload.data) : null;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.flashLimit = flashLimitFor(tl.bpm, reduced, opts.flashLimit ?? 1);
     const q = this.payload.quality ?? {};
@@ -231,11 +233,14 @@ export class Player {
         retro: s.profile === "retro",
         withText: p.text !== undefined, // anche text:null dichiara uText (le scene scroller lo usano)
         hasMap: detectMap(s.src),
+        dataLen: p.data?.texels,
       });
     const t0 = performance.now();
     this.progs = await compileAll(this.gl, headerFor, { modern: p.common, retro: p.common }, scenes);
     this.compileMs = performance.now() - t0;
-    this.compositor = new Compositor(this.gl, 640, 360);
+    // la texture dati si ricrea a ogni load(): anche dopo una perdita di contesto
+    const dt = this.dataTexels;
+    this.compositor = new Compositor(this.gl, 640, 360, dt && createDataTexture(this.gl, dt));
     this.post = new Post(this.gl, this.compositor, 640, 360);
     // Fase 2: audio GPU (se il payload ha `audio`); sblocco su gesto utente (policy autoplay)
     if (p.audio) {

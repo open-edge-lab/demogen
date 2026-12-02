@@ -1,7 +1,8 @@
 """Gate dimensione: player core ≤ 14 KB min+gzip (CI).
 
 12 KB fino al 2026-11-28; poi +1,7 KB per l'embed web (pausa fuori schermo, uMouse/uScroll, poster,
-fps e DPR massimi)."""
+fps e DPR massimi); dal 2026-12-02 +0,5 KB per il canale dati (`data` → `uData`/`dataAt`): 14 272 B,
+64 B sotto il budget."""
 
 from __future__ import annotations
 

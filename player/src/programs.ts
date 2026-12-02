@@ -20,6 +20,8 @@ export interface HeaderOpts {
    *  "other": definisce map con un'altra firma (es. `vec2 map(vec3)`) → nessuna dichiarazione;
    *  false: nessuna map → default che ritorna 1e9. */
   hasMap: boolean | "other";
+  /** Texel del blocco dati del payload (0 o assente: niente uData/dataAt). */
+  dataLen?: number;
 }
 
 /** Come dichiarare map() per una scena (vedi HeaderOpts.hasMap); i commenti sono ignorati. */
@@ -46,7 +48,12 @@ uniform float uFlashLimit;
 uniform vec2  uJitter;
 uniform vec4  uMouse;
 uniform vec3  uScroll;
-${opts.withText ? "uniform highp int uText[64];\nuniform int uTextLen;\n" : ""}
+${opts.withText ? "uniform highp int uText[64];\nuniform int uTextLen;\n" : ""}${
+  opts.dataLen
+    ? `uniform highp sampler2D uData;\n#define DATA_LEN ${opts.dataLen}\n` +
+      "vec4 dataAt(int i) { return texelFetch(uData, ivec2(i & 1023, i >> 10), 0); }\n"
+    : ""
+}
 #define BPM ${opts.bpm.toFixed(4)}
 ${opts.retro ? "#define PROFILE_RETRO\n" : ""}
 void mainImage(out vec4 fragColor, in vec2 fragCoord);
@@ -90,6 +97,7 @@ const UNIFORMS = [
   "uScroll",
   "uText",
   "uTextLen",
+  "uData",
 ];
 
 interface Pending {

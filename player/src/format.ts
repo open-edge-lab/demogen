@@ -24,7 +24,19 @@ export interface DemoPayload {
   post?: { bloom?: { threshold: number; intensity: number; radius: number } };
   quality?: { min_scale?: number; target_fps?: number };
   audio?: string; // Fase 2: sorgente GLSL con mainAudio(out vec4, in float t)
+  data?: DataBlock; // dati precalcolati (es. una simulazione) letti dallo shader con dataAt(i)
 }
+
+/** Blocco dati del payload: `texels` texel RGBA little-endian, half float (f16) o float (f32), in base64. */
+export interface DataBlock {
+  format: "f16" | "f32";
+  texels: number;
+  b64: string;
+}
+
+/** Larghezza della texture dati: dataAt(i) legge il texel (i % 1024, i / 1024). */
+export const DATA_WIDTH = 1024;
+export const MAX_DATA_TEXELS = 65536;
 
 export const MAX_PAYLOAD_BYTES = 1024 * 1024;
 export const MAX_SCENE_BYTES = 256 * 1024;
@@ -82,7 +94,28 @@ export function parsePayload(json: unknown, rawBytes?: number): DemoPayload {
       throw new Error("audio too large");
     }
   }
+  if (p.data !== undefined) {
+    const d = p.data;
+    if (!d || (d.format !== "f16" && d.format !== "f32")) throw new Error("data.format must be f16 or f32");
+    const n = d.texels;
+    if (!Number.isInteger(n) || n < 1 || n > MAX_DATA_TEXELS) throw new Error(`data.texels must be 1..${MAX_DATA_TEXELS}`);
+    if (typeof d.b64 !== "string") throw new Error("data.b64 must be a string");
+    // byte decodificati senza decodificare: 3 ogni 4 caratteri, meno il padding
+    const bytes = (d.b64.length / 4) * 3 - (d.b64.endsWith("==") ? 2 : d.b64.endsWith("=") ? 1 : 0);
+    if (bytes !== n * (d.format === "f16" ? 8 : 16)) throw new Error("data.b64 does not match data.texels");
+  }
   return p;
+}
+
+/** Texel del blocco dati, a righe intere di DATA_WIDTH (l'ultima completata con zeri): Uint16Array con i bit
+ *  half float (f16) o Float32Array (f32), pronti per texImage2D. */
+export function decodeData(d: DataBlock): Uint16Array | Float32Array {
+  const bin = atob(d.b64);
+  const f16 = d.format === "f16";
+  const w = Math.min(d.texels, DATA_WIDTH);
+  const bytes = new Uint8Array(w * Math.ceil(d.texels / DATA_WIDTH) * (f16 ? 8 : 16));
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return f16 ? new Uint16Array(bytes.buffer) : new Float32Array(bytes.buffer);
 }
 
 export const MAX_TEXT_BYTES = 256;

@@ -119,6 +119,25 @@ Le quattro cose che servono a un'animazione dentro un sito, tutte sul tag:
 Esempio completo: `examples/web/edge-field.html` (puntini che rispondono a puntatore e scroll, poster da 12 KB,
 etichetta di stato che mostra quando il player disegna).
 
+## Dati per le scene (`data`)
+
+Un payload può portare un blocco di numeri calcolati prima (una simulazione, un campionamento, una tabella):
+
+```json
+"data": { "format": "f16", "texels": 6089, "b64": "..." }
+```
+
+- `format`: `f16` (8 byte per texel) o `f32` (16 byte); `texels` ≤ 65 536; `b64` sono i texel RGBA grezzi
+  little-endian. `parsePayload` controlla che la lunghezza decodificata sia `texels × 4 × byte`.
+- Il player li carica in una texture `RGBA16F`/`RGBA32F` larga 1024 (NEAREST, senza mipmap) sull'unità 7, la
+  ricrea dopo una perdita di contesto e la libera in `dispose()`. Solo con dati presenti l'header dello shader
+  aggiunge `uniform highp sampler2D uData;`, `#define DATA_LEN <texels>` e `vec4 dataAt(int i)` (texel `i`).
+- In `f16` gli interi sono esatti solo sotto 2048 (per indici e offset più grandi serve `f32`), e ogni valore
+  deve stare entro ±65 504.
+- Nella timeline si scrive `"data": {"src": "scena.data.bin", "format": "f16"}` (percorso relativo alla
+  timeline); `build_payload` lo legge e lo codifica, `demogen.bundle.data.write_data_bin(path, texels, fmt)`
+  scrive il file da un array numpy `(N, 4)`. Il gate di dimensione del payload (48 KB gzip) conta anche i dati.
+
 ## Embed 8bit stile sito (zero banda)
 
 Vedi `examples/web/8bit.html`: un `<demogen-player>` 320×180 (profilo retro,

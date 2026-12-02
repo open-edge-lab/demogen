@@ -142,6 +142,19 @@ export function resizeFBO(gl: WebGL2RenderingContext, target: FBO, w: number, h:
   target.height = h;
 }
 
+/** Texture del blocco dati (righe da 1024 texel RGBA, f16 o f32): si legge solo con texelFetch, niente filtri. */
+export function createDataTexture(gl: WebGL2RenderingContext, texels: Uint16Array | Float32Array): WebGLTexture {
+  const f16 = texels instanceof Uint16Array;
+  const w = Math.min(texels.length / 4, 1024);
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, f16 ? gl.RGBA16F : gl.RGBA32F, w, texels.length / 4 / w, 0, gl.RGBA,
+    f16 ? gl.HALF_FLOAT : gl.FLOAT, texels);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  return tex;
+}
+
 export function deleteFBO(gl: WebGL2RenderingContext, target: FBO): void {
   gl.deleteFramebuffer(target.fbo);
   gl.deleteTexture(target.tex);

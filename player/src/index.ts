@@ -4,7 +4,7 @@ export { Player } from "./player";
 export type { PlayerOptions } from "./player";
 export { parsePayload, textToUniform, textByteLength } from "./format";
 export { PlaybackClock } from "./clock";
-export type { DemoPayload } from "./format";
+export type { DataBlock, DemoPayload } from "./format";
 export { stateAt } from "./timeline";
 export type { Timeline, SceneSlot, TimelineState, Transition } from "./timeline";
 export { QualityController } from "./quality";

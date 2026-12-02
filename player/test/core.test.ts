@@ -30,6 +30,16 @@ describe("buildHeader", () => {
     const noMap = buildHeader({ bpm: 120, retro: false, withText: false, hasMap: false });
     expect(noMap).toContain("float map(vec3 p) { return 1e9; }");
   });
+
+  it("uData e dataAt solo se il payload ha un blocco dati", () => {
+    const h = buildHeader({ bpm: 120, retro: false, withText: false, hasMap: false, dataLen: 300 });
+    expect(h).toContain("uniform highp sampler2D uData;");
+    expect(h).toContain("#define DATA_LEN 300");
+    expect(h).toContain("vec4 dataAt(int i)");
+    for (const dataLen of [undefined, 0]) {
+      expect(buildHeader({ bpm: 120, retro: false, withText: false, hasMap: false, dataLen })).not.toContain("uData");
+    }
+  });
 });
 
 describe("buildFragment", () => {

@@ -101,7 +101,8 @@ export class Compositor {
   private locBlit: Record<string, WebGLUniformLocation | null>;
   private vbo: WebGLBuffer | null;
 
-  constructor(private gl: WebGL2RenderingContext, w: number, h: number) {
+  /** `data`: texture del blocco dati del payload (uData), legata all'unità 7 a ogni scena; la libera dispose(). */
+  constructor(private gl: WebGL2RenderingContext, w: number, h: number, private data: WebGLTexture | null = null) {
     this.fboA = createFBO(gl, w, h);
     this.fboB = createFBO(gl, w, h);
     this.fboC = createFBO(gl, w, h);
@@ -149,6 +150,13 @@ export class Compositor {
     gl.uniform3f(L.uScroll, s[0], s[1], s[2]);
     if (L.uText) gl.uniform1iv(L.uText, env.text);
     if (L.uTextLen) gl.uniform1i(L.uTextLen, env.textLen);
+    if (L.uData) {
+      // unità propria: la 0 e la 1 le usano blend, blit e bloom
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, this.data);
+      gl.uniform1i(L.uData, 7);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -215,5 +223,7 @@ export class Compositor {
     this.gl.deleteProgram(this.blitProg);
     if (this.vbo) this.gl.deleteBuffer(this.vbo);
     this.vbo = null;
+    if (this.data) this.gl.deleteTexture(this.data);
+    this.data = null;
   }
 }

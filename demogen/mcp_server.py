@@ -30,6 +30,7 @@ from PIL import Image as PILImage
 from PIL import ImageDraw
 
 from .bundle.build import build_payload, build_payload_from_sources, write_bundle
+from .bundle.data import load_data_block
 from .engine import CompileFailed, default_config, inspect_payload, owning_timeline, payload_from_file
 from .glsl.docs import generate_api_reference
 from .glsl.treeshake import load_library, treeshake
@@ -150,7 +151,8 @@ class Workspace:
         if not isinstance(spec, dict):
             raise ToolError(f"{self.rel(tl)}: the timeline is not a JSON object")
         refs = [s.get("src") if isinstance(s, dict) else None for s in spec.get("scenes", [])]
-        refs += [spec.get("common"), spec.get("audio")]
+        data = spec.get("data")
+        refs += [spec.get("common"), spec.get("audio"), data.get("src") if isinstance(data, dict) else data]
         for ref in refs:
             if ref is None:
                 continue
@@ -285,7 +287,7 @@ def debug_payloads(path: Path, ws: Workspace) -> list[tuple[str, str, dict]]:
         one = {**next(s for s in spec["scenes"] if str(s["id"]) == sid),
                "start_bar": 0, "transition_in": "cut", "transition_bars": 0}
         payload = build_payload_from_sources({**spec, "scenes": [one]}, {sid: f"#line 1 {SRC_SCENE}\n" + src},
-                                             "", do_minify=False)
+                                             "", do_minify=False, data=load_data_block(spec, tl_path.parent))
         payload["common"] = common
         out.append((ws.rel(src_path), ws.rel(style_path) if style_path else "(none)", payload))
     return out
@@ -348,6 +350,12 @@ pipeline uses, and bundle the result. No LLM runs on the demogen side.
 - Scene file: helper functions + `void mainImage(out vec4 fragColor, in vec2 fragCoord)` ending with
   `fragColor = vec4(finalize(col, uv), 1.0);`. Library functions are added automatically when you call
   them (no `#include`); do not redefine a library function. Raymarching scenes define `float map(vec3 p)`.
+- Data (optional): `"data": {{"src": "file.bin", "format": "f16" | "f32"}}` in the timeline, a raw
+  little-endian file of RGBA texels (half float or float) computed offline, e.g. by a physics simulation
+  (`write_data_bin` in `demogen/bundle/data.py`, at most 65536 texels). Every scene then gets
+  `uniform highp sampler2D uData;`, `#define DATA_LEN <texels>` and `vec4 dataAt(int i)` (texel i, 0 <= i <
+  DATA_LEN): the only texture a scene can read. Put the layout (offsets, counts) in a GLSL file of `#define`s
+  included by the style, written by the same script that writes the data.
 
 {contract}
 ## Gates (what `inspect` checks)

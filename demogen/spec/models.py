@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -131,6 +132,24 @@ class RenderSpec(BaseModel):
     )
 
 
+class DataBlock(BaseModel):
+    """Blocco dati per `dataAt(i)`: texel RGBA little-endian f16/f32 in base64 (vedi `bundle/data.py`)."""
+
+    format: Literal["f16", "f32"] = "f16"
+    texels: int = Field(ge=1, le=65536)
+    b64: str
+
+    @model_validator(mode="after")
+    def _check_length(self) -> DataBlock:
+        try:
+            n = len(base64.b64decode(self.b64, validate=True))
+        except ValueError as e:
+            raise ValueError(f"data.b64 is not valid base64: {e}") from None
+        if n != self.texels * (8 if self.format == "f16" else 16):
+            raise ValueError(f"data.b64 has {n} bytes, expected {self.texels} {self.format} RGBA texels")
+        return self
+
+
 class DemoPayloadSpec(BaseModel):
     """Schema del file .demo (validazione completa lato Python)."""
 
@@ -144,6 +163,7 @@ class DemoPayloadSpec(BaseModel):
     post: dict = Field(default_factory=dict)
     quality: dict = Field(default_factory=lambda: {"min_scale": 0.25, "target_fps": 60})
     audio: str = ""  # Fase 2: sorgente GLSL con mainAudio(out vec4, in float t)
+    data: DataBlock | None = None  # dati precalcolati per dataAt(i)
 
     @field_validator("text")
     @classmethod

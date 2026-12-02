@@ -175,7 +175,15 @@ the rest of the page: the technical-drawing dot grid with a "+" every 5 dots, br
 that gets hacked: block glitches and hex dumps, then a hijacked broadcast (neon city, a terminal, the
 intruder's face) and the slow return, 85 s seamless loop, flash gate at 2/s; its first scene rendered
 with `demogen still` at 8K shows the phosphor stripes and the zone plates that 1080p cannot resolve.
-`play` and `inspect` on a single shader of a timeline use that timeline's common code, text and style.
+`play` and `inspect` on a single shader of a timeline use that timeline's common code, text, style and data.
+
+**Data for a scene.** A timeline can carry a block of numbers computed offline:
+`"data": {"src": "scene.data.bin", "format": "f16"}`, raw little-endian RGBA texels (`f16` or `f32`, up to
+65,536). It travels base64 inside the payload, the player uploads it as a texture and every scene reads it with
+`vec4 dataAt(int i)` (`DATA_LEN` texels; integers are exact in `f16` only below 2048).
+`demogen.bundle.data.write_data_bin` writes the file from a numpy array, and the size gate counts the block with
+the rest of the payload (48 KB gzip). The LLM pipeline does not produce data; the MCP `guide` describes it for
+external agents.
 
 The same pages can be published as a static site: `npm run build && npm run site` assembles it in
 `out/site/` (`scripts/build-site.mts`: a gallery plus the pages, with the built player in `player/`), and
@@ -189,7 +197,7 @@ standalone page. The picture at the top is `edge-horizon.html` full screen.*
 
 ### Websites: the player as a page animation
 
-The player is a 13.4 KB gzip library with a `<demogen-player>` tag (`docs/player-web-library.md`). Four
+The player is a 13.9 KB gzip library with a `<demogen-player>` tag (`docs/player-web-library.md`). Four
 attributes and two shader inputs make it behave like a page element rather than a demo:
 
 ```html
@@ -217,7 +225,7 @@ paused).
 
 Where it wins:
 
-- **Weight.** Player 13.4 KB gzip plus a payload of 1.7–7.5 KB gzip for the examples (and an optional
+- **Weight.** Player 13.9 KB gzip plus a payload of 1.7–7.5 KB gzip for the examples (and an optional
   10–60 KB poster). A video loop for a hero weighs hundreds of KB to a few MB, Lottie is about 60 KB gzip of
   library before its JSON, Three.js about 150 KB gzip before any model. Nothing more is downloaded after
   loading.
@@ -257,7 +265,8 @@ Where it loses:
 - **Reduced motion and pause controls are up to the page**: the player lowers flashes but keeps moving; a still
   frame with `prefers-reduced-motion` takes a few lines (see `edge-horizon.html`), and so does a pause button
   for WCAG 2.2.2.
-- **The player grew**: from 12.0 to 13.4 KB gzip with these four features (the size gate is now 14 KB).
+- **The player grew**: from 12.0 to 13.4 KB gzip with these four features, then to 13.9 KB with the data
+  channel (the size gate is now 14 KB).
 
 | Need | Tool |
 |---|---|
@@ -480,8 +489,16 @@ disegno tecnico con un "+" ogni 5 puntini, che respira a onde lente (fissa dietr
 hacker: blocchi corrotti e dump esadecimali, poi la trasmissione dirottata (città al neon, un terminale,
 il volto dell'intruso) e il ritorno lento, loop di 85 s senza giunture, gate flash a 2/s; la sua prima
 scena resa con `demogen still` in 8K mostra le strisce dei fosfori e i zone plate che a 1080p non si
-vedono. `play` e `inspect` su un singolo shader di una timeline usano common, testo e stile di quella
+vedono. `play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
 timeline.
+
+**Dati per una scena.** Una timeline può portare un blocco di numeri calcolati prima:
+`"data": {"src": "scena.data.bin", "format": "f16"}`, texel RGBA grezzi little-endian (`f16` o `f32`, fino a
+65 536). Viaggia in base64 dentro il payload, il player lo carica come texture e ogni scena lo legge con
+`vec4 dataAt(int i)` (`DATA_LEN` texel; in `f16` gli interi sono esatti solo sotto 2048).
+`demogen.bundle.data.write_data_bin` scrive il file da un array numpy, e il gate di dimensione conta il blocco
+con il resto del payload (48 KB gzip). La pipeline LLM non produce dati; la `guide` MCP li descrive agli agenti
+esterni.
 
 Le stesse pagine si possono pubblicare come sito statico: `npm run build && npm run site` lo monta in
 `out/site/` (`scripts/build-site.mts`: una galleria più le pagine, con il player compilato in `player/`), e
@@ -495,7 +512,7 @@ pagina autonoma. L'immagine in cima è `edge-horizon.html` a tutto schermo.*
 
 ### Siti web: il player come animazione di pagina
 
-Il player è una libreria da 13,4 KB gzip con un tag `<demogen-player>` (`docs/player-web-library.md`). Quattro
+Il player è una libreria da 13,9 KB gzip con un tag `<demogen-player>` (`docs/player-web-library.md`). Quattro
 attributi e due ingressi degli shader lo fanno comportare da elemento della pagina invece che da demo:
 
 ```html
@@ -523,7 +540,7 @@ fermo).
 
 Dove vince:
 
-- **Peso.** Player da 13,4 KB gzip più un payload da 1,7–7,5 KB gzip negli esempi (e un poster facoltativo da
+- **Peso.** Player da 13,9 KB gzip più un payload da 1,7–7,5 KB gzip negli esempi (e un poster facoltativo da
   10–60 KB). Un video in loop per una hero pesa da centinaia di KB a qualche MB, Lottie circa 60 KB gzip di sola
   libreria prima del suo JSON, Three.js circa 150 KB gzip prima di qualsiasi modello. Dopo il caricamento non si
   scarica più niente.
@@ -563,7 +580,8 @@ Dove perde:
 - **"Riduci movimento" e controlli di pausa spettano alla pagina**: il player abbassa i flash ma continua a
   muoversi; un fotogramma fermo con `prefers-reduced-motion` sono poche righe (vedi `edge-horizon.html`), come un
   bottone di pausa per WCAG 2.2.2.
-- **Il player è cresciuto**: da 12,0 a 13,4 KB gzip con queste quattro funzioni (il gate di dimensione ora è 14 KB).
+- **Il player è cresciuto**: da 12,0 a 13,4 KB gzip con queste quattro funzioni, poi a 13,9 KB con il canale
+  dati (il gate di dimensione ora è 14 KB).
 
 | Esigenza | Strumento |
 |---|---|
