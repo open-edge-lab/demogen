@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,6 +39,14 @@
     #state b { color: var(--cyan); font-weight: 600; }
     #state.off b { color: var(--pink); }
 
+    .dg-nav { position: fixed; left: 16px; top: 16px; z-index: 10; display: flex; align-items: center; gap: 12px;
+              padding: 4px 4px 4px 14px; border-radius: 999px; background: rgba(15, 23, 42, .9); border: 1px solid var(--line);
+              font-size: 14px; }
+    .dg-nav a { color: #cbd5e1; }
+    .langs button { font: 600 13px/1 Inter, system-ui, sans-serif; color: #94a3b8; background: none; border: 0;
+                    padding: 7px 9px; border-radius: 999px; cursor: pointer; }
+    .langs button[aria-pressed="true"] { color: #020617; background: var(--cyan); }
+    html[data-lang="en"] body [lang="it"], html[data-lang="it"] body [lang="en"] { display: none !important; }
     section.next { background: var(--bg2); padding: 96px clamp(16px, 7vw, 108px); min-height: 120vh; }
     .label { font: 12px/1 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase;
              color: rgba(148, 163, 184, .6); }
@@ -50,8 +58,34 @@
   </style>
   <!-- IIFE classic: funziona anche da file:// -->
   <script src="../../player/dist/demogen-player.min.js"></script>
+  <script>
+    // Lingua dei testi: la scelta salvata (EN/IT, condivisa fra homepage e demo), altrimenti quella del browser.
+    // Ogni testo c'è due volte, con lang="en" e lang="it"; il CSS nasconde la lingua non scelta.
+    (() => {
+      const root = document.documentElement, KEY = "demogen.lang";
+      const sync = () => document.querySelectorAll("[data-set-lang]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.setLang === root.dataset.lang)));
+      const use = (l) => { root.dataset.lang = root.lang = l; sync(); };
+      let saved = null;
+      try { saved = localStorage.getItem(KEY); } catch (e) { /* storage bloccato: vale il browser */ }
+      use(saved === "en" || saved === "it" ? saved : /^it/i.test(navigator.language || "") ? "it" : "en");
+      document.addEventListener("DOMContentLoaded", sync);
+      document.addEventListener("click", (e) => {
+        const t = e.target instanceof Element ? e.target : null;
+        if (!t) return;
+        if (t.closest(".dg-nav a")) { e.stopPropagation(); return; }  // il link non avvia la demo sotto
+        const b = t.closest("[data-set-lang]");
+        if (!b) return;
+        e.stopPropagation();
+        use(b.dataset.setLang);
+        try { localStorage.setItem(KEY, b.dataset.setLang); } catch (e2) { /* resta per questa pagina */ }
+      }, true);
+    })();
+  </script>
 </head>
 <body>
+  <nav class="dg-nav"><a href="index.html"><span lang="en">All demos</span><span lang="it">Tutte le demo</span></a><span class="langs" role="group" aria-label="Language / Lingua"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="it" aria-pressed="false">IT</button></span></nav>
+
   <section class="hero">
     <demogen-player id="hero-bg" poster="edge-field.poster.webp" max-dpr="1.5" aria-hidden="true">
       <script type="application/json">{"format":"demogen/1","meta":{"title":"edge-field","duration_s":32.0,"loop":true,"bpm":120.0,"beats_per_bar":4},"timeline":{"bpm":120.0,"beats_per_bar":4,"scenes":[{"id":"field","start_bar":0.0,"bars":16.0,"transition_in":"cut","transition_bars":0.0}]},"common":"float bayer4(vec2 px){\nint x=int(mod(px.x,4.));\nint y=int(mod(px.y,4.));\nint i=x+y*4;\nconst int m[16]=int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);\nreturn(float(m[i])+.5)/16.;\n}\nfloat detailFade(float wavePx){\nreturn clamp(wavePx*.5-1.,0.,1.);\n}\nfloat hash21(vec2 p){\nuint h=floatBitsToUint(p.x)*2146503469u^floatBitsToUint(p.y)*1804288421u;\nh=((h>>16u)^h)*1103515245u;\nh=(h>>15u)^h;\nreturn float(h>>8u)*(1./16777216.);\n}\nvec3 retroQuantize(vec3 col,const vec3 pal[16],int n,vec2 px){\nfloat d=bayer4(px)-.5;\nvec3 c=col+d*(1./float(n));\nint best=0;\nfloat bd=1e9;\nfor(int i=0;i<16;i++){\nif(i>=n)break;\nvec3 diff=c-pal[i];\nfloat dd=dot(diff,diff);\nif(dd<bd){bd=dd;best=i;}\n}\nreturn pal[best];\n}\nfloat wrapTime(float t,float period){\nreturn t-period*floor(t/period);\n}\nfloat loopT(float t,float period){\nreturn wrapTime(t,period)/period;\n}\nvec3 retroFinalize(vec3 col,vec2 uv,vec2 fragCoord,const vec3 pal[16],int n){\nvec3 q=retroQuantize(clamp(col,0.,1.),pal,n,fragCoord);\nfloat d=distance(uv,vec2(.5));\nreturn q*(1.-.25*smoothstep(.45,.9,d));\n}\nconst vec3 OE_BG=vec3(2.,6.,23.)/255.;\nconst vec3 OE_SLATE900=vec3(15.,23.,42.)/255.;\nconst vec3 OE_SLATE800=vec3(30.,41.,59.)/255.;\nconst vec3 OE_SLATE400=vec3(148.,163.,184.)/255.;\nconst vec3 OE_CYAN300=vec3(103.,232.,249.)/255.;\nconst vec3 OE_CYAN=vec3(34.,211.,238.)/255.;\nconst vec3 OE_CYAN500=vec3(6.,182.,212.)/255.;\nconst vec3 OE_SKY=vec3(14.,165.,233.)/255.;\nconst vec3 OE_PINK=vec3(236.,72.,153.)/255.;\nconst vec3 OE_PINK400=vec3(244.,114.,182.)/255.;\nconst vec3 PALETTE[16]=vec3[16](\nOE_BG,OE_SLATE900,OE_SLATE800,\nvec3(51.,65.,85.)/255.,\nvec3(71.,85.,105.)/255.,\nOE_SLATE400,\nvec3(203.,213.,225.)/255.,\nvec3(22.,78.,99.)/255.,\nvec3(14.,116.,144.)/255.,\nOE_CYAN500,OE_CYAN,OE_CYAN300,OE_SKY,OE_PINK,OE_PINK400,\nvec3(1.)\n);\nconst int PALETTE_N=16;\nvec3 finalize(vec3 col,vec2 uv){\n#ifdef PROFILE_RETRO\nreturn retroFinalize(col,uv,gl_FragCoord.xy,PALETTE,PALETTE_N);\n#else\nfloat d=hash21(gl_FragCoord.xy)-.5;\nreturn clamp(col+d/255.,0.,1.);\n#endif\n}\n","scenes":{"field":"const float EF_PERIOD=32.;\nconst float EF_TAU=6.28318530718;\nconst float EF_REF_H=900.;\nconst float EF_STEP=28.;\nconst float EF_HALO=170.;\nconst float EF_PARALLAX=.35;\nfloat efBreath(vec2 u,float P){\nfloat a=dot(u,vec2(.857,.514))*.0058-EF_TAU*P;\nfloat b=dot(u,vec2(-.371,.928))*.0083+EF_TAU*2.*P;\nfloat w=.5+.25*sin(a)+.25*sin(b);\nreturn w*w;\n}\nvoid mainImage(out vec4 fragColor,in vec2 fragCoord){\nvec2 res=iResolution.xy;\nfloat pu=EF_REF_H/res.y;\nvec2 c=(fragCoord-.5*res)*pu;\nfloat P=loopT(iTime,EF_PERIOD);\nfloat lag=EF_PARALLAX*EF_REF_H*uScroll.y;\nvec2 g=c+vec2(0.,lag);\nvec2 id=floor(g/EF_STEP);\nvec2 cg=(id+.5)*EF_STEP;\nvec2 cc=cg-vec2(0.,lag);\nvec2 mp=(uMouse.xy-.5*res)*pu;\nvec2 dm=cc-mp;\nfloat near=uMouse.z*exp(-dot(dm,dm)/(EF_HALO*EF_HALO));\nfloat hot=near*(1.+.5*uMouse.w);\nfloat br=efBreath(cg,P);\nfloat r=.9+.6*br+2.*hot;\nvec2 d=g-cg;\nd.y/=1.+.12*min(abs(uScroll.z),4.);\nfloat cov=1.-smoothstep(r-.5*pu,r+.5*pu,length(d));\nfloat fade=detailFade(EF_STEP/pu);\ncov=mix(3.14159265*r*r/(EF_STEP*EF_STEP),cov,fade);\nvec3 ink=mix(vec3(1.),OE_CYAN300,.8*br);\nink=mix(ink,mix(OE_CYAN,OE_PINK400,uMouse.w),clamp(hot,0.,1.));\nfloat alpha=clamp(.08+.26*br+.5*hot,0.,1.);\nvec3 col=mix(OE_BG,ink,cov*alpha);\nvec2 dp=c-mp;\ncol+=OE_SKY*.04*uMouse.z*exp(-dot(dp,dp)/(2.*EF_HALO*EF_HALO));\nfragColor=vec4(finalize(col,fragCoord/res),1.);\n}\n"},"render":{"profile":"modern"},"text":null,"post":{},"quality":{"target_fps":60,"min_scale":0.5}}</script>
@@ -64,16 +98,19 @@
     </script>
     <div class="content">
       <h1>Edge Field</h1>
-      <p>A live WebGL background that answers: move the pointer, press, scroll</p>
-      <button class="btn primary" id="fps30" aria-pressed="false" type="button">Cap at 30 fps</button>
-      <a class="btn" href="#how">How it works</a>
+      <p lang="en">A live WebGL background that answers: move the pointer, press, scroll</p>
+      <p lang="it">Uno sfondo WebGL dal vivo che risponde: muovi il puntatore, premi, scorri</p>
+      <button class="btn primary" id="fps30" aria-pressed="false" type="button"><span lang="en">Cap at 30 fps</span><span
+        lang="it">Limita a 30 fps</span></button>
+      <a class="btn" href="#how"><span lang="en">How it works</span><span lang="it">Come funziona</span></a>
     </div>
   </section>
 
-  <div id="state" role="status" aria-live="polite"><b>loading</b></div>
+  <div id="state" role="status" aria-live="polite"><b><span lang="en">loading</span><span lang="it">caricamento</span></b></div>
 
   <section class="next" id="how">
-    <div class="label">// How it works</div>
+    <div class="label"><span lang="en">// How it works</span><span lang="it">// Come funziona</span></div>
+    <div lang="en">
     <h2>One shader, four page-friendly switches</h2>
     <ul>
       <li><b>Poster.</b> The first frame as a 12 KB WebP is on screen at once and fades out when the player draws;
@@ -86,12 +123,30 @@
       <li><b>Frame rate and pixel density caps.</b> <code>max-dpr="1.5"</code> here; the button above sets
         <code>fps="30"</code> live. Both can change at any time.</li>
     </ul>
+    </div>
+    <div lang="it">
+    <h2>Uno shader, quattro interruttori pensati per le pagine</h2>
+    <ul>
+      <li><b>Poster.</b> Il primo fotogramma, un WebP da 12 KB, è subito sullo schermo e sfuma quando il player
+        disegna; resta se manca WebGL2. <code>uv run demogen poster examples/edge_field.timeline.json</code></li>
+      <li><b>Si ferma quando non si vede.</b> Scorri in basso: l'etichetta passa a <i>in pausa</i> appena la hero
+        esce dallo schermo, e la GPU non fa nulla finché non torna (lo stesso con la scheda nascosta).</li>
+      <li><b>Puntatore e scroll.</b> <code>uMouse</code> e <code>uScroll</code> arrivano allo shader anche
+        attraverso il testo sopra: i puntini si gonfiano sotto il puntatore, diventano rosa mentre premi, e la griglia
+        resta indietro rispetto alla pagina quando scorri.</li>
+      <li><b>Limiti di frame rate e densità di pixel.</b> Qui <code>max-dpr="1.5"</code>; il bottone sopra imposta
+        <code>fps="30"</code> al volo. Entrambi si possono cambiare in qualsiasi momento.</li>
+    </ul>
+    </div>
     <pre>&lt;demogen-player src="edge-field.demo" poster="edge-field.poster.webp" max-dpr="1.5" fps="30"
                 aria-hidden="true"&gt;&lt;/demogen-player&gt;
 &lt;script src="demogen-player.min.js"&gt;&lt;/script&gt;</pre>
-    <p>The whole background is a 1.7 KB gzip payload plus the 13.9 KB player: no video, no image sequence.
+    <p lang="en">The whole background is a 1.7 KB gzip payload plus the 13.9 KB player: no video, no image sequence.
       Sources: <code>examples/edge_field.timeline.json</code>, <code>examples/edge_horizon_common.glsl</code>,
       <code>examples/shaders/edge_field.glsl</code>.</p>
+    <p lang="it">Tutto lo sfondo è un payload da 1,7 KB compresso più il player da 13,9 KB: niente video, niente
+      sequenze di immagini. Sorgenti: <code>examples/edge_field.timeline.json</code>,
+      <code>examples/edge_horizon_common.glsl</code>, <code>examples/shaders/edge_field.glsl</code>.</p>
   </section>
 
   <script>
@@ -99,6 +154,7 @@
       const el = document.getElementById("hero-bg");
       const state = document.getElementById("state");
       const btn = document.getElementById("fps30");
+      const it = () => document.documentElement.dataset.lang === "it";
       btn.addEventListener("click", () => {
         const on = btn.getAttribute("aria-pressed") !== "true";
         btn.setAttribute("aria-pressed", String(on));
@@ -109,7 +165,7 @@
         const p = el.player;
         if (el.hasAttribute("data-error")) {
           state.className = "off";
-          state.innerHTML = "<b>no WebGL2</b> · showing the poster";
+          state.innerHTML = it() ? "<b>niente WebGL2</b> · resta il poster" : "<b>no WebGL2</b> · showing the poster";
           return;
         }
         if (!p) return;
@@ -117,13 +173,15 @@
         const size = c ? `${c.width}×${c.height}` : "";
         if (p.suspended) {
           state.className = "off";
-          state.innerHTML = "<b>paused</b> · off screen, the GPU is idle";
+          state.innerHTML = it() ? "<b>in pausa</b> · fuori dallo schermo, la GPU è ferma"
+            : "<b>paused</b> · off screen, the GPU is idle";
         } else if (!p.isPlaying) {
           state.className = "off";
-          state.innerHTML = "<b>still</b> · reduced motion";
+          state.innerHTML = it() ? "<b>fermo</b> · movimento ridotto" : "<b>still</b> · reduced motion";
         } else {
           state.className = "";
-          state.innerHTML = `<b>live</b> · ${p.targetFps} fps cap · ${size} px (max DPR ${p.maxDpr})`;
+          state.innerHTML = it() ? `<b>dal vivo</b> · limite ${p.targetFps} fps · ${size} px (DPR max ${p.maxDpr})`
+            : `<b>live</b> · ${p.targetFps} fps cap · ${size} px (max DPR ${p.maxDpr})`;
         }
       };
       setInterval(show, 250);

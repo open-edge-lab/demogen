@@ -188,10 +188,12 @@ bakes the result into a data block that the scene reads (below).
 the rest of the payload (48 KB gzip). The LLM pipeline does not produce data; the MCP `guide` describes it for
 external agents.
 
-The same pages can be published as a static site: `npm run build && npm run site` assembles it in
-`out/site/` (`scripts/build-site.mts`: a gallery plus the pages, with the built player in `player/`), and
-`.github/workflows/pages.yml`, started by hand (Actions → pages → Run workflow; automatic runs on push are
-off for now, like the CI), publishes it on GitHub Pages. `player/dist/` stays out of the repository.
+The same pages can be published as a static site. `examples/web/index.html` is its homepage: a preview frame,
+the length, the weight and a description of every demo, in English and Italian (an EN/IT switch shared with the
+demo pages, which carry their texts in both languages too). `npm run build && npm run site` assembles the site in
+`out/site/` (`scripts/build-site.mts`: the pages as they are, with the built player in `player/`, after checking
+that the homepage links every page), and `.github/workflows/pages.yml`, started by hand (Actions → pages → Run
+workflow; automatic runs on push are off for now, like the CI), publishes it on GitHub Pages. `player/dist/` stays out of the repository.
 
 ![whisker hunt: an orange pixel-art kitten sitting on a dark teal background, with the player's control bar](docs/img/whisker-hunt.png)
 
@@ -506,10 +508,13 @@ timeline.
 con il resto del payload (48 KB gzip). La pipeline LLM non produce dati; la `guide` MCP li descrive agli agenti
 esterni.
 
-Le stesse pagine si possono pubblicare come sito statico: `npm run build && npm run site` lo monta in
-`out/site/` (`scripts/build-site.mts`: una galleria più le pagine, con il player compilato in `player/`), e
-`.github/workflows/pages.yml`, avviato a mano (Actions → pages → Run workflow; l'avvio automatico al push per
-ora è spento, come la CI), lo pubblica su GitHub Pages. `player/dist/` resta fuori dal repository.
+Le stesse pagine si possono pubblicare come sito statico. `examples/web/index.html` ne è la homepage: un
+fotogramma di anteprima, la durata, il peso e una descrizione di ogni demo, in inglese e in italiano (un selettore
+EN/IT condiviso con le pagine delle demo, che hanno anche loro i testi nelle due lingue). `npm run build && npm run
+site` monta il sito in `out/site/` (`scripts/build-site.mts`: le pagine così come sono, con il player compilato in
+`player/`, dopo aver controllato che la homepage porti a ogni pagina), e `.github/workflows/pages.yml`, avviato
+a mano (Actions → pages → Run workflow; l'avvio automatico al push per ora è spento, come la CI), lo pubblica su
+GitHub Pages. `player/dist/` resta fuori dal repository.
 
 ![whisker hunt: un gattino arancione in pixel art seduto su fondo verde petrolio scuro, con la barra dei controlli del player](docs/img/whisker-hunt.png)
 

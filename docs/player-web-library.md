@@ -163,5 +163,5 @@ Per mostrarlo nel tuo sito copia solo due file: `demogen-player.esm.js` e il
 | `buildHeader` / `buildFragment` | ricostruiscono il fragment shader (debug GLSL) |
 
 Contratto GLSL degli shader: vedi `docs/api-libreria-glsl.md`.
-Esempi completi: `examples/web/index.html` (demo M1 fullscreen) e
+Esempi completi: `examples/web/m1.html` (demo M1 fullscreen) e
 `examples/web/8bit.html` (embed 8bit per siti).

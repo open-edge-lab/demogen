@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -21,6 +21,13 @@
     nav .brand { color: var(--cyan); font-weight: 600; letter-spacing: -.02em; }
     nav a { color: #e5e7eb; text-decoration: none; margin-left: 28px; font-size: 15px; }
     nav a.cta { background: var(--cyan-btn); color: #fff; padding: 8px 16px; border-radius: 6px; font-weight: 600; }
+    nav .right { display: flex; align-items: center; }
+    nav a.dg-home { color: #94a3b8; }
+    .langs { margin-left: 20px; display: flex; gap: 2px; }
+    .langs button { font: 600 13px/1 Inter, system-ui, sans-serif; color: #94a3b8; background: none; border: 0;
+                    padding: 7px 9px; border-radius: 6px; cursor: pointer; }
+    .langs button[aria-pressed="true"] { color: #020617; background: var(--cyan); }
+    html[data-lang="en"] body [lang="it"], html[data-lang="it"] body [lang="en"] { display: none !important; }
 
     /* La hero: il player riempie la sezione sotto ai contenuti ed è solo decorativo. */
     .hero { position: relative; min-height: 100vh; display: grid; place-items: center; overflow: hidden;
@@ -45,11 +52,37 @@
   </style>
   <!-- IIFE classic: funziona anche da file:// -->
   <script src="../../player/dist/demogen-player.min.js"></script>
+  <script>
+    // Lingua dei testi: la scelta salvata (EN/IT, condivisa fra homepage e demo), altrimenti quella del browser.
+    // Ogni testo c'è due volte, con lang="en" e lang="it"; il CSS nasconde la lingua non scelta.
+    (() => {
+      const root = document.documentElement, KEY = "demogen.lang";
+      const sync = () => document.querySelectorAll("[data-set-lang]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.setLang === root.dataset.lang)));
+      const use = (l) => { root.dataset.lang = root.lang = l; sync(); };
+      let saved = null;
+      try { saved = localStorage.getItem(KEY); } catch (e) { /* storage bloccato: vale il browser */ }
+      use(saved === "en" || saved === "it" ? saved : /^it/i.test(navigator.language || "") ? "it" : "en");
+      document.addEventListener("DOMContentLoaded", sync);
+      document.addEventListener("click", (e) => {
+        const t = e.target instanceof Element ? e.target : null;
+        if (!t) return;
+        if (t.closest(".dg-nav a")) { e.stopPropagation(); return; }  // il link non avvia la demo sotto
+        const b = t.closest("[data-set-lang]");
+        if (!b) return;
+        e.stopPropagation();
+        use(b.dataset.setLang);
+        try { localStorage.setItem(KEY, b.dataset.setLang); } catch (e2) { /* resta per questa pagina */ }
+      }, true);
+    })();
+  </script>
 </head>
 <body>
   <nav>
     <span class="brand">Edge Horizon</span>
-    <span><a href="#how">How it works</a><a class="cta" href="#how">Get in touch</a></span>
+    <span class="right"><a class="dg-home" href="index.html"><span lang="en">All demos</span><span lang="it">Tutte le demo</span></a><a href="#how"><span lang="en">How it works</span><span
+      lang="it">Come funziona</span></a><a class="cta" href="#how"><span lang="en">Get in touch</span><span
+      lang="it">Contattaci</span></a><span class="langs" role="group" aria-label="Language / Lingua"><button type="button" data-set-lang="en" aria-pressed="true">EN</button><button type="button" data-set-lang="it" aria-pressed="false">IT</button></span></span>
   </nav>
 
   <section class="hero">
@@ -64,20 +97,26 @@
     </script>
     <div class="content">
       <h1>Edge Horizon</h1>
-      <p>A live WebGL background, rendered in real time by demogen</p>
-      <a class="btn primary" href="#how">Get in touch</a>
-      <a class="btn ghost" href="#how">Learn more</a>
+      <p lang="en">A live WebGL background, rendered in real time by demogen</p>
+      <p lang="it">Uno sfondo WebGL dal vivo, disegnato in tempo reale da demogen</p>
+      <a class="btn primary" href="#how"><span lang="en">Get in touch</span><span lang="it">Contattaci</span></a>
+      <a class="btn ghost" href="#how"><span lang="en">Learn more</span><span lang="it">Scopri di più</span></a>
     </div>
   </section>
 
   <section class="next" id="how">
-    <div class="label">// How it works</div>
-    <h2>A shader instead of a picture</h2>
-    <p>The planet, the dotted grid and the network pulses are drawn by one fragment shader on the visitor's GPU:
+    <div class="label"><span lang="en">// How it works</span><span lang="it">// Come funziona</span></div>
+    <h2 lang="en">A shader instead of a picture</h2>
+    <h2 lang="it">Uno shader al posto di un'immagine</h2>
+    <p lang="en">The planet, the dotted grid and the network pulses are drawn by one fragment shader on the visitor's GPU:
       a payload of about 3.5 KB gzip instead of an image or a video. The animation loops every 128 seconds
       without a seam, pauses when the hero leaves the screen or the tab is hidden, and shows a still frame
       when the system asks for reduced motion.</p>
-    <p>Sources: <code>examples/edge_horizon.timeline.json</code>, <code>examples/edge_horizon_common.glsl</code>,
+    <p lang="it">Il pianeta, la griglia di puntini e gli impulsi di rete li disegna un solo fragment shader sulla
+      GPU di chi visita: un payload di circa 3,5 KB compresso invece di un'immagine o di un video. L'animazione si
+      ripete ogni 128 secondi senza giunture, si ferma quando la hero esce dallo schermo o la scheda è nascosta, e
+      mostra un fotogramma fermo quando il sistema chiede di ridurre il movimento.</p>
+    <p><span lang="en">Sources:</span><span lang="it">Sorgenti:</span> <code>examples/edge_horizon.timeline.json</code>, <code>examples/edge_horizon_common.glsl</code>,
       <code>examples/shaders/edge_horizon.glsl</code>.</p>
   </section>
 

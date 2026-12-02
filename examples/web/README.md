@@ -12,23 +12,38 @@ script classico `player/dist/demogen-player.min.js` e il payload inline nel tag
 ```bash
 npm run build --workspace player     # genera player/dist/ (esm + min.js + types)
 # poi apri direttamente:
+#   examples/web/index.html  → homepage: anteprime e descrizioni di tutte le demo
 #   examples/web/8bit.html   → embed 8bit
-#   examples/web/index.html  → demo M1 fullscreen
+#   examples/web/m1.html     → demo M1 fullscreen
 # In alternativa, via HTTP server (utile per la variante ESM con fetch):
 #   python -m http.server 8000  →  http://localhost:8000/examples/web/
 ```
 
 ## Online
 
-Le pagine si possono pubblicare su GitHub Pages come sito statico (galleria; la demo M1 di `index.html` lì
-è `m1.html`). Il sito si monta con `npm run build && npm run site` in `out/site/`
+Le pagine si possono pubblicare su GitHub Pages come sito statico, con `index.html` come pagina iniziale. Il
+sito si monta con `npm run build && npm run site` in `out/site/`
 (`scripts/build-site.mts`, che riscrive `../../player/dist/` in `player/`) e lo pubblica
 `.github/workflows/pages.yml`, per ora solo avviandolo a mano da Actions.
 
 ## File
 
-- `index.html` — pagina demo: custom element `<demogen-player src="./demo.demo.json">`
-  a schermo intero, con snippet commentati per payload inline e API programmatica.
+- `index.html` — **homepage**: per ogni demo un fotogramma di anteprima (`previews/`), titolo, durata, peso del
+  payload e descrizione. Una pagina nuova va aggiunta qui: `scripts/build-site.mts` e `tests/test_site.py` si
+  fermano se la homepage non porta a ogni pagina o se manca un'anteprima.
+- **Lingue**: tutte le pagine hanno i testi in inglese e in italiano (ogni testo due volte, con `lang="en"` e
+  `lang="it"`) e un selettore EN/IT; la scelta si salva in `localStorage` (`demogen.lang`) e vale per tutte le
+  pagine, altrimenti conta la lingua del browser. Senza JavaScript resta l'inglese. `dead-channel.html` e
+  `whisker-hunt.html` vengono da `demogen bundle`: titolo, descrizione e selettore stanno nella schermata
+  iniziale (`#hud`), aggiunta a mano, che va rimessa dopo averle rigenerate (`tests/test_site.py` lo segnala).
+- `previews/` — anteprime WebP della homepage: 1280×720 per komorebi, 800×450 per le altre. Sono fotogrammi del
+  payload della pagina resi con `demogen poster` (komorebi t=8, dead channel t=39, whisker hunt t=6.13, penguin
+  t=8, 8bit t=6.4, M1 t=7.68), per esempio
+  `uv run demogen poster examples/whisker_hunt.timeline.json --time 6.13 --width 800 --height 450 --out out`,
+  poi il `.poster.webp` prodotto va copiato in `previews/whisker-hunt.webp`; edge horizon ed edge field invece sono schermate della
+  pagina intera a 1280×720 (con la hero e il testo, edge field col puntatore sopra la griglia), ridotte a 800×450.
+- `m1.html` — demo M1: custom element `<demogen-player>` a schermo intero con il payload inline, con snippet
+  commentati per l'uso via ESM e API programmatica.
 - `demo.demo.json` — payload `.demo` generato da `examples/timeline.json`:
   `uv run demogen bundle examples/timeline.json --out /tmp/x && cp /tmp/x/*.demo examples/web/demo.demo.json`
 - `8bit.html` — **embed 8bit stile sito** (come le animazioni pixelate di mistral.ai):
