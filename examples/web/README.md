@@ -37,7 +37,7 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   `whisker-hunt.html` vengono da `demogen bundle`: titolo, descrizione e selettore stanno nella schermata
   iniziale (`#hud`), aggiunta a mano, che va rimessa dopo averle rigenerate (`tests/test_site.py` lo segnala).
 - `previews/` — anteprime WebP della homepage: 1280×720 per komorebi, 800×450 per le altre. Sono fotogrammi del
-  payload della pagina resi con `demogen poster` (komorebi t=8, dead channel t=39, whisker hunt t=6.13, penguin
+  payload della pagina resi con `demogen poster` (komorebi t=16, col sole pieno, dead channel t=39, whisker hunt t=6.13, penguin
   t=8, 8bit t=6.4, M1 t=7.68), per esempio
   `uv run demogen poster examples/whisker_hunt.timeline.json --time 6.13 --width 800 --height 450 --out out`,
   poi il `.poster.webp` prodotto va copiato in `previews/whisker-hunt.webp`; edge horizon ed edge field invece sono schermate della
@@ -114,19 +114,25 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   ```
 
 - `komorebi.html` — **"komorebi"**, pagina autonoma (player e payload dentro l'HTML): ombre di foglie ovali
-  mosse dal vento su un muro d'intonaco in luce di golden hour. Il moto non lo inventa lo shader: lo calcola
-  `scripts/komorebi_sim.py` (vento periodico con raffiche e turbolenza congelata, rami e rametti come aste
-  smorzate con resistenza aerodinamica, torsione e oscillazione di ogni foglia con distacco di vortici) e lo
-  cuoce nel blocco dati `examples/komorebi.data.bin` (~6 000 texel f16: 10 modi principali a 10 fotogrammi
-  chiave al secondo, 2 armoniche di tremolio per foglia, geometria a riposo e griglia), che il player passa
-  allo shader come texture (`dataAt(i)`, chiave `data` della timeline). Loop di 32 s senza giunture, profilo
-  modern, payload ~37 KB gzip di cui ~33 KB di dati; poster `komorebi.poster.webp` (~22 KB), `max-dpr="1"`
-  perché è la scena più pesante della galleria. Nella pagina il vento è anche dal vivo: `komorebi-live.js`
-  (~8 KB gzip) rifà la fisica dello script a 240 passi al secondo con i dati dell'albero inline in
-  `<script id="kb-live">` (da `examples/komorebi.live.json`, ~20 KB gzip), e il pannello in basso a sinistra
-  regola vento (0–6 m/s) e luce (30–150%). A ogni fotogramma la pagina riscrive con `Player.setData` gli stessi
-  record che lo shader legge (angoli dei rami, posa delle foglie, griglia, intensità del sole); senza la pagina
-  resta il loop registrato. Sorgenti: `examples/komorebi.timeline.json` + `examples/komorebi_common.glsl` +
+  mosse dal vento su un muro d'intonaco in luce di golden hour, con le nuvole che ogni tanto attenuano il sole.
+  Il moto non lo inventa lo shader: lo calcola `scripts/komorebi_sim.py` (nuvole di passaggio che ogni ~5 s
+  cambiano il cielo fra sole pieno, velo e nuvola spessa, cioè l'intensità del sole, col vento che le segue; vento periodico con raffiche e
+  turbolenza congelata, rami e rametti come aste smorzate con resistenza aerodinamica, torsione e oscillazione di
+  ogni foglia con distacco di vortici) e lo cuoce nel blocco dati `examples/komorebi.data.bin` (~7 300 texel
+  f16: 13 modi principali a 10 fotogrammi chiave al secondo, il cielo a fotogrammi chiave con sole, inviluppo
+  del tremolio e carico statico, 2 armoniche di tremolio e la risposta al carico per foglia, geometria a riposo
+  e griglia), che il player passa allo shader come texture (`dataAt(i)`, chiave `data` della timeline). Loop di
+  30 s senza giunture, profilo modern, payload ~44 KB gzip di cui ~40 KB di dati; poster `komorebi.poster.webp`
+  (~22 KB), `max-dpr="1"` perché è la scena più pesante della galleria. Nella pagina il vento è anche dal vivo:
+  `komorebi-live.js` (~9 KB gzip) rifà la fisica dello script a 240 passi al secondo con i dati dell'albero
+  inline in `<script id="kb-live">` (da `examples/komorebi.live.json`, ~21 KB gzip, col cielo del loop). Il
+  pannello in basso a sinistra è un piccolo player del loop del cielo (play/pausa e barra dei 30 s): in
+  riproduzione i cursori di vento (0–6 m/s) e luce (20–150%) seguono le nuvole registrate, in pausa si muovono a
+  mano, e toccarne uno mette il loop in pausa. Come i comandi di un video, compare quando il mouse si muove
+  sull'animazione e dopo 2 s di mouse fermo si nasconde, e con lui il puntatore (sui touch screen resta). A ogni
+  fotogramma la pagina riscrive con `Player.setData` gli stessi record che lo shader legge (angoli dei rami,
+  posa delle foglie, griglia, intensità del sole; il cielo registrato dello shader resta spento). Senza la
+  pagina resta il loop registrato. Sorgenti: `examples/komorebi.timeline.json` + `examples/komorebi_common.glsl` +
   `examples/komorebi_layout.glsl` (generato) + `examples/komorebi.data.bin` (generato) +
   `examples/komorebi.live.json` (generato) + `examples/shaders/komorebi_wall.glsl` + `komorebi-live.js`. Per
   rigenerare dati, payload e albero inline e poster:
@@ -136,6 +142,7 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('out/kb/komorebi.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"wall\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('examples/komorebi.live.json').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<script type=\"application/json\" id=\"kb-live\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
   uv run demogen poster examples/komorebi.timeline.json --out examples/web
+  uv run demogen poster examples/komorebi.timeline.json --time 16 --width 1280 --height 720 --out out   # poi in previews/komorebi.webp
   ```
 
 - `dead-channel.html` — **"dead channel"**, pagina autonoma (player e payload dentro l'HTML): un

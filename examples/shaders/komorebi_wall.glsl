@@ -8,10 +8,13 @@
 // - ombre: tutto si proietta lungo il sole nel "piano del fascio" (KB_P1, KB_P2). Lì la penombra è un
 //   disco largo quanto la distanza dal muro × il raggio del sole: le foglie lontane fanno chiazze
 //   morbide e le immagini del sole fra i buchi, quelle del ramo vicino sagome nitide.
+// - cielo: nuvole di passaggio. Per fotogramma chiave l'intensità del sole (cambia solo quella),
+//   l'inviluppo del tremolio (sotto la nuvola il vento rinforza e le foglie tremano di più) e il carico
+//   statico del vento (col vento forte ogni lamina si gira della sua risposta, nel texel 6 della foglia).
 // Unità: metri sul muro, alto 1 m nell'inquadratura, origine al centro. Loop di KB_PERIOD secondi.
 // Dal vivo (examples/web/komorebi.html) la pagina simula il vento e riscrive a ogni fotogramma gli stessi
-// record: l'angolo di ogni ramo nel carico del modo costante, la posa esatta di ogni foglia con le armoniche
-// a zero, la griglia della posa. Lo shader non cambia: legge sempre e solo il blocco dati.
+// record: l'angolo di ogni ramo nel carico del modo costante, la posa esatta di ogni foglia con armoniche e
+// risposte a zero, la griglia della posa, la luce. Lo shader non cambia: legge sempre e solo il blocco dati.
 
 const float KB_TAU = 6.28318530718;
 
@@ -38,6 +41,14 @@ void kbLoadModes(float t) {
     }
 }
 
+// Cielo al tempo t, fra due fotogrammi chiave: (sole che passa, inviluppo della torsione, inviluppo
+// dell'oscillazione, carico statico). Curve lente: basta l'interpolazione lineare.
+vec4 kbSky(float t) {
+    float u = t * KB_RATE;
+    int k = int(u);
+    return mix(dataAt(KB_OFF_SKY + k % KB_KEYS), dataAt(KB_OFF_SKY + (k + 1) % KB_KEYS), u - float(k));
+}
+
 // Rotazione dell'elemento rispetto al genitore (record al texel o, direzione d): θ = carichi · modi (uno dei
 // modi vale sempre 1 e porta l'angolo medio), r = θ1 a1 + θ2 a2 con a1 = a2 × d.
 vec3 kbRot(int o, vec3 d) {
@@ -57,20 +68,22 @@ float kbCover(float x, float h, float rb) {
 }
 
 // Ombra di una foglia (record al texel lo) a distanza dq dal suo centro a riposo, nel fascio; rb = penombra.
-// Ritorna la frazione di sole coperta.
-float kbLeaf(int lo, vec2 dq, float rb, float tn) {
-    // tremolio: armoniche a frequenza intera nel loop
+// Ritorna la frazione di sole coperta. sky = kbSky(t).
+float kbLeaf(int lo, vec2 dq, float rb, float tn, vec4 sky) {
+    // tremolio: armoniche a frequenza intera nel loop per l'inviluppo del cielo, più la risposta della foglia
+    // al carico statico del vento
     vec4 l1 = dataAt(lo + 1);
     vec4 l2 = dataAt(lo + 2);
     vec4 l3 = dataAt(lo + 3);
     vec4 l4 = dataAt(lo + 4);
     vec4 l5 = dataAt(lo + 5);
-    float hw0 = dataAt(lo + 6).x;
+    vec4 l6 = dataAt(lo + 6);
+    float hw0 = l6.x;
     vec4 w = KB_TAU * fract(l3 * tn);
     vec4 cw = cos(w);
     vec4 sw = sin(w);
-    float al = dot(l4.xz, cw.xy) + dot(l4.yw, sw.xy);
-    float be = dot(l5.xz, cw.zw) + dot(l5.yw, sw.zw);
+    float al = sky.y * (dot(l4.xz, cw.xy) + dot(l4.yw, sw.xy)) + l6.y * sky.w;
+    float be = sky.z * (dot(l5.xz, cw.zw) + dot(l5.yw, sw.zw)) + l6.z * sky.w;
     // angoli piccoli: serie al quarto ordine
     float a2 = al * al;
     float b2 = be * be;
@@ -132,6 +145,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float px = 1.0 / iResolution.y;                 // metri di muro per pixel
     float t = wrapTime(iTime, KB_PERIOD);
     float tn = t / KB_PERIOD;
+    vec4 sky = kbSky(t);
 
     // intonaco: ondulazione della cazzuola e grana, macchie larghe
     float h = kbPlaster(p, px);
@@ -215,7 +229,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 vec4 hit = step(dx * dx + dy * dy, rr * rr) * step(float(j) + vec4(0.0, 1.0, 2.0, 3.0), vec4(float(cnt) - 0.5));
                 // solo le foglie colpite (un while: il compilatore non lo srotola, la forma resta una volta)
                 while (dot(hit, vec4(1.0)) > 0.5) {
-                    if (hit.x > 0.5) trans *= 1.0 - kbLeaf(lo.x, vec2(dx.x, dy.x), rb.x, tn) * (vec3(1.0) - KB_LEAF_TX);
+                    if (hit.x > 0.5) {
+                        trans *= 1.0 - kbLeaf(lo.x, vec2(dx.x, dy.x), rb.x, tn, sky) * (vec3(1.0) - KB_LEAF_TX);
+                    }
                     hit.x = 0.0;
                     lo = lo.yzwx;
                     dx = dx.yzwx;
@@ -231,8 +247,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float ndl = max(dot(nrm, KB_SUN), 0.0);
     float fall = 1.0 - 0.22 * smoothstep(-0.9, 1.0, p.x + 0.25 * p.y);   // il fascio è più caldo a sinistra
     vec3 albedo = KB_PLASTER * (0.93 + 0.07 * stain + 0.06 * h);
-    // intensità del sole dal texel di controllo: 1 nel loop registrato, la pagina la cambia col cursore
-    vec3 sun = KB_SUNLIGHT * dataAt(KB_CTRL).x * ndl * fall * trans;
+    // texel di controllo: (intensità del sole, peso del cielo registrato). Nel loop (1, 1): il sole segue le
+    // nuvole registrate. Dal vivo la pagina scrive (luce del suo cursore, 0): il cursore segue il loop della
+    // pagina o la mano
+    vec4 ctl = dataAt(KB_CTRL);
+    float through = mix(1.0, sky.x, ctl.y);   // intensità del sole fra le nuvole
+    vec3 sun = KB_SUNLIGHT * ctl.x * through * ndl * fall * trans;
     vec3 amb = KB_SKY * (0.9 + 0.3 * nrm.y) + KB_BOUNCE * (0.55 - 0.45 * p.y);
     vec3 col = albedo * (sun + amb);
 

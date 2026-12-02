@@ -7,7 +7,12 @@ Modello (unità SI, muro sul piano z = 0, x a destra, y in alto, z verso il sole
   descrivono nel "piano del fascio" (b1, b2 ortogonali a s): lì la proiezione è ortografica e la penombra
   è un disco di raggio (distanza lungo il raggio) × raggio angolare del sole. Sul muro lo stesso disegno è
   stirato di 1 / s.z lungo la direzione del sole.
+- **Cielo**: nuvole di passaggio. Ogni ~5 s (tratti di durata casuale) il cielo cambia fra sole pieno, velo
+  di nuvole e nuvola spessa: la luce del sole si attenua in 1-2 s quando il bordo della nuvola lo copre (le
+  ombre restano, cambia l'intensità), e il vento lo
+  segue, un po' prima e più piano (sotto la nuvola rinforza, col sole pieno cala). Periodico nel loop.
 - **Vento** periodico nel loop (armoniche intere k / T), quindi la scena gira senza giunture:
+  - velocità media dal cielo, raffiche e turbolenza in proporzione;
   - raffiche con spettro di tipo Kaimal e fasi casuali dal seed;
   - qualche raffica-evento con salita rapida e coda lenta;
   - turbolenza congelata di Taylor: la raffica attraversa la chioma alla velocità del vento;
@@ -28,10 +33,12 @@ chiusura si misura e si annulla con una rampa lineare.
 Bake nel blocco dati della timeline (`examples/komorebi.data.bin`, texel RGBA f16; layout in
 `examples/komorebi_layout.glsl`):
 - moto dei rami: componenti principali (SVD) a fotogrammi chiave + carichi per elemento;
-- tremolio delle foglie: 2 armoniche dominanti per grado di libertà, con l'RMS simulato conservato;
+- cielo a fotogrammi chiave: sole, inviluppo del tremolio (torsione, oscillazione), carico statico del vento;
+- tremolio delle foglie: 2 armoniche dominanti per grado di libertà, con l'RMS simulato conservato, moltiplicate
+  per l'inviluppo, più la risposta di ogni foglia al carico statico (col vento forte la lamina si gira);
 - geometria a riposo e griglia sul muro con gli elementi e le foglie che possono toccare ogni cella.
 
-    uv run python scripts/komorebi_sim.py [--seed 7] [--period 32] [--wind 2.4] [--out examples]
+    uv run python scripts/komorebi_sim.py [--seed 7] [--period 30] [--wind 2.4] [--no-clouds] [--out examples]
 """
 
 from __future__ import annotations
@@ -65,14 +72,24 @@ F16_INT_MAX = 2048  # interi esatti in half float
 @dataclass
 class SimConfig:
     seed: int = 7
-    period: float = 32.0  # s, = durata della timeline
+    period: float = 30.0  # s, = durata della timeline
     wind: float = 2.4  # m/s, vento medio (brezza leggera)
+    # nuvole di passaggio: ogni ~weather_every s il cielo cambia (sole pieno, velo, nuvola) e il vento con lui.
+    # Sole: intensità della luce del sole (le ombre restano nitide, cambia solo quanta luce arriva); vento:
+    # multiplo del medio (la media sul loop si riporta a 1)
+    clouds: bool = True
+    weather_every: float = 5.0
+    sun_veil: tuple[float, float] = (0.62, 0.78)
+    sun_cloud: tuple[float, float] = (0.32, 0.45)
+    wind_clear: tuple[float, float] = (0.45, 0.8)
+    wind_veil: tuple[float, float] = (0.9, 1.2)
+    wind_cloud: tuple[float, float] = (1.3, 1.65)  # il fronte della nuvola porta la raffica
     turbulence: float = 0.35  # intensità di turbolenza σ_u / U
     gusts: int = 4  # raffiche-evento per periodo
     dt: float = 1.0 / 240.0
     warmup_periods: int = 2
     key_rate: float = 10.0  # Hz, fotogrammi chiave dei modi (interpolati con Catmull-Rom: errore < 0,2 px rms)
-    max_modes: int = 11  # + il modo costante della media: 12 = 3 texel per fotogramma
+    max_modes: int = 15  # + il modo costante della media: 16 = 4 texel per fotogramma (con le nuvole ne servono 13)
     pca_px: float = 1.6  # errore rms di ogni foglia (px a 1080p), tollerato fino a penombra / 4 se più larga
     sun_elevation: float = 14.0  # gradi sopra l'orizzonte
     sun_azimuth: float = 55.0  # gradi dalla normale del muro, sole a sinistra
@@ -306,6 +323,61 @@ def build_tree(cfg: SimConfig, rng: np.random.Generator, sun: Sun) -> Tree:
     )
 
 
+# ----------------------------------------------------------------------------------------- cielo
+SKY_KINDS = ("clear", "veil", "cloud")
+
+
+@dataclass
+class Weather:
+    wind: np.ndarray  # (N,) vento medio, multiplo di cfg.wind (media 1 sul loop)
+    sun: np.ndarray  # (N,) frazione di sole che passa (1 = sole pieno)
+    segments: list[dict]  # tratti di cielo: inizio (s), tipo, sole, vento
+
+
+def _smooth_periodic(x: np.ndarray, dt: float, sigma: float) -> np.ndarray:
+    """Convoluzione circolare con una gaussiana di deviazione standard sigma (s): gradini lisciati, periodici."""
+    f = np.fft.rfftfreq(len(x), dt)
+    return np.fft.irfft(np.fft.rfft(x) * np.exp(-2.0 * (np.pi * f * sigma) ** 2), n=len(x))
+
+
+def make_weather(cfg: SimConfig) -> Weather:
+    """Nuvole di passaggio, periodiche nel loop. Il cielo cambia ogni ~cfg.weather_every s (tratti di durata
+    casuale ±30%) fra sole pieno, velo di nuvole e nuvola spessa, cioè fra tre intensità della luce del sole
+    (le ombre restano); due tratti vicini non sono mai dello stesso tipo e almeno uno è una nuvola spessa. Il
+    vento segue il cielo: sotto la nuvola rinforza (il suo fronte porta la raffica), col sole pieno cala. I
+    gradini si lisciano con una gaussiana: il bordo della nuvola attenua il sole in 1-2 s, il vento cambia più
+    piano e 0,8 s prima. Sotto le nuvole la luce ondeggia un po' (la nuvola non è
+    uniforme). Il primo tratto è sereno e centrato sull'istante 0: il poster è al sole. Generatore separato
+    (seed + 303): albero e raffiche non cambiano accendendo o spegnendo le nuvole."""
+    n = round(cfg.period / cfg.dt)
+    T = cfg.period
+    if not cfg.clouds:
+        return Weather(wind=np.ones(n), sun=np.ones(n), segments=[dict(start=0.0, sky="clear", sun=1.0, wind=1.0)])
+    rng = np.random.default_rng(cfg.seed + 303)
+    m = max(2, round(T / cfg.weather_every))
+    dur = rng.uniform(0.7, 1.3, m)
+    dur *= T / dur.sum()
+    while True:  # kinds[-1] != kinds[0] compreso (i = 0): il loop gira
+        kinds = [0] + [int(k) for k in rng.integers(0, 3, m - 1)]
+        if all(kinds[i] != kinds[i - 1] for i in range(m)) and 2 in kinds:
+            break
+    sun_lv = np.array([1.0 if k == 0 else rng.uniform(*(cfg.sun_veil if k == 1 else cfg.sun_cloud)) for k in kinds])
+    wind_lv = np.array([rng.uniform(*(cfg.wind_clear, cfg.wind_veil, cfg.wind_cloud)[k]) for k in kinds])
+    tt = (np.arange(n) * cfg.dt + 0.5 * dur[0]) % T
+    seg = np.minimum(np.searchsorted(np.cumsum(dur), tt, side="right"), m - 1)
+    sun = _smooth_periodic(sun_lv[seg], cfg.dt, 0.4)
+    # la nuvola non è uniforme: sotto, la luce ondeggia piano (qualche per cento)
+    shade = 1.0 - sun
+    sun *= 1.0 + 0.2 * shade * _periodic_noise(rng, 1, n, T, 0.1, 0.8, 0.3)[0]
+    sun = np.clip(sun, 0.25, 1.0)
+    wind = _smooth_periodic(np.roll(wind_lv[seg], -round(0.8 / cfg.dt)), cfg.dt, 0.9)
+    scale = 1.0 / wind.mean()
+    starts = np.cumsum(dur) - dur - 0.5 * dur[0]
+    segments = [dict(start=round(float(starts[i] % T), 2), sky=SKY_KINDS[k], sun=round(float(sun_lv[i]), 3),
+                     wind=round(float(wind_lv[i] * scale), 3)) for i, k in enumerate(kinds)]
+    return Weather(wind=wind * scale, sun=sun, segments=segments)
+
+
 # ----------------------------------------------------------------------------------------- vento
 def _periodic_noise(rng: np.random.Generator, n_series: int, n: int, period: float, f_lo: float, f_hi: float,
                     corner: float) -> np.ndarray:
@@ -321,7 +393,8 @@ def _periodic_noise(rng: np.random.Generator, n_series: int, n: int, period: flo
 
 @dataclass
 class Wind:
-    U0: float
+    U0: float  # vento medio del loop: normalizza la pressione
+    mean: np.ndarray  # (N,) vento medio al passo, dal cielo
     dir_u: np.ndarray  # direzione media (orizzontale)
     dir_v: np.ndarray  # verticale
     dir_w: np.ndarray  # laterale
@@ -332,7 +405,10 @@ class Wind:
     leaf_local: np.ndarray  # (NL, N) per foglia, m/s
 
 
-def make_wind(cfg: SimConfig, rng: np.random.Generator, n_elem: int, n_leaf: int) -> Wind:
+def make_wind(cfg: SimConfig, rng: np.random.Generator, n_elem: int, n_leaf: int, weather: Weather) -> Wind:
+    """Raffiche e turbolenza in proporzione al vento medio del cielo (intensità di turbolenza costante): le tabelle
+    delle raffiche si scalano al loro istante, quindi il cambio di cielo attraversa la chioma con le raffiche,
+    mentre la media si applica al passo, come nella pagina (examples/web/komorebi-live.js)."""
     n = round(cfg.period / cfg.dt)
     T = cfg.period
     U0 = cfg.wind
@@ -351,10 +427,11 @@ def make_wind(cfg: SimConfig, rng: np.random.Generator, n_elem: int, n_leaf: int
     h = math.radians(cfg.wind_heading)
     dir_u = np.array([math.cos(h), 0.0, -math.sin(h)])
     dir_v = np.array([0.0, 1.0, 0.0])
-    elem_local = 0.12 * U0 * _periodic_noise(rng, n_elem * 3, n, T, 0.3, 6.0, 1.5).reshape(n_elem, 3, n)
-    leaf_local = 0.10 * U0 * _periodic_noise(rng, n_leaf, n, T, 0.5, 8.0, 3.0)
-    return Wind(U0=U0, dir_u=dir_u, dir_v=dir_v, dir_w=np.cross(dir_u, dir_v),
-                u=u, v=0.4 * sig * base[1], w=0.6 * sig * base[2],
+    wf = weather.wind
+    elem_local = 0.12 * U0 * _periodic_noise(rng, n_elem * 3, n, T, 0.3, 6.0, 1.5).reshape(n_elem, 3, n) * wf
+    leaf_local = 0.10 * U0 * _periodic_noise(rng, n_leaf, n, T, 0.5, 8.0, 3.0) * wf
+    return Wind(U0=U0, mean=U0 * wf, dir_u=dir_u, dir_v=dir_v, dir_w=np.cross(dir_u, dir_v),
+                u=u * wf, v=0.4 * sig * base[1] * wf, w=0.6 * sig * base[2] * wf,
                 elem_local=elem_local.transpose(0, 2, 1), leaf_local=leaf_local)
 
 
@@ -443,7 +520,7 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
     speed = np.empty((n, NL))
     for k in range(n):
         gu, gv, gw = leaf_wind.gust(k)
-        uu = U0 + gu + wind.leaf_local[:, k]
+        uu = wind.mean[k] + gu + wind.leaf_local[:, k]
         speed[k] = np.sqrt(uu**2 + gv**2 + gw**2)
     fs = 0.15 * speed / tree.chord
     cycles = fs.sum(axis=0) * dt
@@ -464,7 +541,7 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
     for step in range(total + 1):
         k = step % n
         gu, gv, gw = elem_wind.gust(k)
-        U = np.maximum(U0 + gu, 0.15 * U0)
+        U = np.maximum(wind.mean[k] + gu, 0.15 * wind.mean[k])
         W_e = (U[:, None] * wind.dir_u + gv[:, None] * wind.dir_v + gw[:, None] * wind.dir_w
                + wind.elem_local[:, k, :])
         for c in per_level:
@@ -488,11 +565,12 @@ def simulate(cfg: SimConfig, tree: Tree, wind: Wind) -> Record:
             rd[idx] = rd[p] + thd[idx, :1] * c["a1"] + thd[idx, 1:] * c["a2"]
             rdd[idx] = rdd[p] + thdd[:, :1] * c["a1"] + thdd[:, 1:] * c["a2"]
 
-        # foglie: vento relativo all'attacco, pressione dinamica normalizzata q = |v|² / U0²
+        # foglie: vento relativo all'attacco, pressione dinamica normalizzata col vento medio del loop,
+        # q = |v|² / U0²: a vento doppio la spinta è quattro volte
         v_att = vB[e] + _cross(rd[e], Y)
         a_att = aB[e] + _cross(rdd[e], Y)
         gu, gv, gw = leaf_wind.gust(k)
-        U = np.maximum(U0 + gu + wind.leaf_local[:, k], 0.15 * U0)
+        U = np.maximum(wind.mean[k] + gu + wind.leaf_local[:, k], 0.15 * wind.mean[k])
         vrel = U[:, None] * wind.dir_u + gv[:, None] * wind.dir_v + gw[:, None] * wind.dir_w - v_att
         q = _dot(vrel, vrel) / U0**2
         a_s = 0.16 * q * tree.twist_sign  # la pressione torce la lamina
@@ -648,6 +726,29 @@ def flutter_harmonics(x: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray
     return top.astype(np.float64), 2.0 * sel.real / n * gain, -2.0 * sel.imag / n * gain, captured
 
 
+def static_load(weather: Weather, dt: float) -> np.ndarray:
+    """Carico statico del vento sulle foglie: la pressione media va col quadrato del vento medio, lisciata come la
+    segue una foglia (~0,25 s). A media nulla e scarto 1; zero col cielo fermo."""
+    g = _smooth_periodic(weather.wind**2, dt, 0.25)
+    g -= g.mean()
+    sd = float(g.std())
+    return g / sd if sd > 1e-9 else np.zeros_like(g)
+
+
+def flutter_split(x: np.ndarray, load: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Moto di una lamina (N, NL) intorno alla media = s·G(t) + E(t)·h(t). s·G è la risposta di ogni foglia al
+    carico statico (minimi quadrati: col vento forte la lamina si gira), E l'inviluppo comune del resto (RMS
+    fra le foglie lisciato su ~0,5 s, scarto quadratico medio 1): col sole pieno e poco vento le foglie quasi
+    si fermano, sotto la nuvola tremano. h = resto / E va alle armoniche. Ritorna s (NL,), E (N,), h (N, NL)."""
+    d = x - x.mean(axis=0)
+    gg = float(load @ load)
+    s = (load @ d) / gg if gg > 0 else np.zeros(x.shape[1])
+    r = d - load[:, None] * s
+    e2 = np.maximum(_smooth_periodic((r**2).mean(axis=1), dt, 0.5), 1e-12)
+    env = np.sqrt(e2 / e2.mean())
+    return s, env, r / env[:, None]
+
+
 def _rotate_frame(tree: Tree, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Riferimento della foglia dopo l'oscillazione b (intorno a n) e la torsione a (intorno alla nervatura)."""
     ca, sa, cb, sb = np.cos(a)[:, None], np.sin(a)[:, None], np.cos(b)[:, None], np.sin(b)[:, None]
@@ -740,12 +841,14 @@ def grid_lists(tree: Tree, grid: dict) -> dict:
                 llist=np.array(llist or [0.0] * 4).reshape(-1, 4), max_e=max_e, max_l=max_l)
 
 
-def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, layout: dict) -> dict:
+def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, weather: Weather, layout: dict) -> dict:
     """Tutto quello che serve alla pagina per simulare dal vivo lo stesso albero (examples/web/komorebi-live.js):
     il modello è quello di simulate, il vento è generato dal vivo (non periodico) con la velocità del cursore.
     A ogni fotogramma la pagina riscrive i record che lo shader legge già (elementi, foglie, griglia): angoli
     dei rami nel carico del modo costante, posa esatta di ogni foglia con le armoniche a zero. `state0` è lo
     stato all'istante 0 del loop (velocità dalle differenze finite): la simulazione parte dalla posa del poster.
+    `weather` è il cielo del loop a fotogrammi chiave (vento × medio, sole): la pagina ci legge il vento al tempo
+    del player, lo shader il sole dal suo blocco.
     Numeri arrotondati (0,1 mm, 1e-4 sui versori, 5 cifre significative sulle costanti): la pagina li porta
     inline."""
     def r(a: np.ndarray | float, nd: int = 4) -> list | float:
@@ -760,12 +863,14 @@ def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, layout: dict) -
     dir_v = np.array([0.0, 1.0, 0.0])
     a1, a2 = rot_axes(tree)
     E = tree.n_elem
+    stride = round(1.0 / (cfg.key_rate * cfg.dt))
     return {
         "about": "Generated by scripts/komorebi_sim.py: the tree and the wind model of the komorebi scene, for the "
                  "live simulation of examples/web/komorebi.html. Do not edit by hand.",
-        "seed": cfg.seed, "dt": cfg.dt, "wind": cfg.wind, "wind_max": cfg.live_wind_max,
+        "seed": cfg.seed, "dt": cfg.dt, "period": cfg.period, "wind": cfg.wind, "wind_max": cfg.live_wind_max,
         "turbulence": cfg.turbulence, "gust_rate": cfg.gusts / cfg.period, "rho": RHO, "cd": CD,
         "stiff": [STIFF_FROM, STIFF_WIDTH],
+        "weather": {"rate": cfg.key_rate, "wind": r(weather.wind[::stride], 3), "sun": r(weather.sun[::stride], 3)},
         "dir_u": r(dir_u, 6), "dir_v": r(dir_v, 6), "dir_w": r(np.cross(dir_u, dir_v), 6),
         "sun": {"P": r(sun.P, 6), "Minv": r(sun.Minv, 6), "blur": r(cfg.sun_radius / sun.sz, 8)},
         "grid": {"x0": cfg.grid_x[0], "y0": cfg.grid_y[0], "cell": cfg.cell, "nx": layout.pop("nx"),
@@ -790,7 +895,7 @@ def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, layout: dict) -
             "be": r(rec.beta[0]), "bed": r((rec.beta[1] - rec.beta[0]) / cfg.dt, 3),
         },
         # statistiche del loop (deviazione standard media per livello e per foglia): il test della pagina
-        # confronta con queste la simulazione dal vivo allo stesso vento
+        # confronta con queste la simulazione dal vivo con lo stesso cielo
         "ref": {
             "theta_std": [float(f"{rec.theta[:, tree.level == lv].std(axis=0).mean():.5g}")
                           for lv in range(int(tree.level.max()) + 1)],
@@ -800,16 +905,22 @@ def live_spec(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, layout: dict) -
     }
 
 
-def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
+def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record, weather: Weather) -> Bake:
     pca = pca_modes(cfg, tree, sun, rec)
     M = pca["M"]
     MQ = (M + 1 + 3) // 4  # i modi più quello costante (vale 1: i suoi carichi sono gli angoli medi)
     E, NL = tree.n_elem, tree.n_leaf
+    stride = round(1.0 / (cfg.key_rate * cfg.dt))
 
-    # tremolio: la media (spinta costante del vento) entra nel riferimento a riposo della foglia
-    ka, ca, sa, cap_a = flutter_harmonics(rec.alpha, 2)
-    kb, cb, sb, cap_b = flutter_harmonics(rec.beta, 2)
-    swing = np.sqrt(cb**2 + sb**2).sum(axis=0)  # oscillazione massima (rad) intorno alla media
+    # tremolio: la media (spinta costante del vento) entra nel riferimento a riposo della foglia; il resto è
+    # carico statico × risposta della foglia + inviluppo comune × armoniche
+    gust_load = static_load(weather, cfg.dt)
+    s_a, env_a, h_a = flutter_split(rec.alpha, gust_load, cfg.dt)
+    s_b, env_b, h_b = flutter_split(rec.beta, gust_load, cfg.dt)
+    ka, ca, sa, cap_a = flutter_harmonics(h_a, 2)
+    kb, cb, sb, cap_b = flutter_harmonics(h_b, 2)
+    # oscillazione massima (rad) intorno alla media, lungo il loop
+    swing = (env_b[:, None] * np.sqrt(cb**2 + sb**2).sum(axis=0) + np.abs(gust_load[:, None] * s_b)).max(axis=0)
     t_r, w_r, n_r = _rotate_frame(tree, rec.alpha.mean(axis=0), rec.beta.mean(axis=0))
 
     blocks: list[np.ndarray] = []
@@ -825,7 +936,10 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     keys[:, M] = 1.0
     off_modes = block(keys)
 
-    # 2. elementi: t0 (B0, mezzo spessore), t1 (L·d0, genitore o -1), t2 (a2, -) con a1 = a2 × d0,
+    # 2. cielo, un texel per fotogramma chiave: (sole, inviluppo della torsione, dell'oscillazione, carico statico)
+    off_sky = block(np.column_stack([weather.sun, env_a, env_b, gust_load])[::stride])
+
+    # 3. elementi: t0 (B0, mezzo spessore), t1 (L·d0, genitore o -1), t2 (a2, -) con a1 = a2 × d0,
     #    poi i carichi: angolo k quartetto j → 3 + k·MQ + j (il carico del modo costante è l'angolo medio)
     a1, a2 = rot_axes(tree)
     if not np.allclose(a1, np.cross(a2, tree.d0), atol=1e-9):
@@ -840,12 +954,14 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     el[:, 3:] = load.reshape(E, 2 * MQ, 4)
     off_elem = block(el)
 
-    # 3. foglie, 7 texel. t0 (C, portata): C = centro della lamina a riposo rispetto alla base dell'elemento,
+    # 4. foglie, 7 texel. t0 (C, portata): C = centro della lamina a riposo rispetto alla base dell'elemento,
     #    rigido con l'elemento; portata = mezza lunghezza + spostamento massimo del centro per l'oscillazione.
     #    Basta t0 per scartare una foglia lontana dal pixel. Il resto: t1 (P·t, P·w), t2 (P·n, distanza
     #    picciolo → centro, mezza lunghezza), t3 (k torsione ×2, k oscillazione ×2), t4 coseno/seno della
-    #    torsione, t5 dell'oscillazione, t6 (mezza larghezza, -, -, -). Il riferimento della foglia non segue
-    #    la rotazione del rametto (pochi centesimi di radiante): segue la sua oscillazione e la sua torsione.
+    #    torsione, t5 dell'oscillazione, t6 (mezza larghezza, risposta al carico statico di torsione e
+    #    oscillazione, -). Torsione = inviluppo × armoniche + risposta × carico, e così l'oscillazione. Il
+    #    riferimento della foglia non segue la rotazione del rametto (pochi centesimi di radiante): segue la sua
+    #    oscillazione e la sua torsione.
     lf = np.zeros((NL, 7, 4))
     leaf_c = tree.Y + tree.center[:, None] * t_r
     # + 1 mm: lo spessore minimo (0,5 mm) che lo shader dà a una foglia vista di taglio, con margine
@@ -856,13 +972,12 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     lf[:, 3] = np.column_stack([ka[0], ka[1], kb[0], kb[1]])
     lf[:, 4] = np.column_stack([ca[0], sa[0], ca[1], sa[1]])
     lf[:, 5] = np.column_stack([cb[0], sb[0], cb[1], sb[1]])
-    lf[:, 6] = np.column_stack([tree.half_wid, np.zeros(NL), np.zeros(NL), np.zeros(NL)])
+    lf[:, 6] = np.column_stack([tree.half_wid, s_a, s_b, np.zeros(NL)])
     off_leaf = block(lf)
 
-    # 4. griglia: per cella (texel dell'elenco elementi, quanti, texel dell'elenco foglie, quante)
+    # 5. griglia: per cella (texel dell'elenco elementi, quanti, texel dell'elenco foglie, quante)
     # moto ricostruito come nello shader (modi a fotogrammi chiave con Catmull-Rom), a 60 Hz
     n_steps = rec.theta.shape[0]
-    stride = round(1.0 / (cfg.key_rate * cfg.dt))
     u = np.arange(0, n_steps, 4) / stride
     theta_shader = (_catmull_rom(pca["modes"], u) @ pca["loadings"] + pca["mean"]).reshape(len(u), E, 2)
     grid = build_grid(cfg, tree, sun, theta_shader, leaf_c, reach)
@@ -892,10 +1007,11 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     off_cell = block(cells)
     off_elist = block(np.vstack([gl["elist"], np.zeros((cap_e - len(gl["elist"]), 4))]))
     off_llist = block(np.vstack([gl["llist"], np.zeros((cap_l - len(gl["llist"]), 4))]))
-    # 5. controllo: (intensità del sole, -, -, -); la pagina lo cambia col cursore della luce
-    off_ctrl = block(np.array([[1.0, 0.0, 0.0, 0.0]]))
+    # 6. controllo: (intensità del sole, peso del cielo registrato, -, -). Nel loop (1, 1): sole del cielo. La
+    #    pagina mette nel primo il cursore della luce e nel secondo 0 se le nuvole sono spente
+    off_ctrl = block(np.array([[1.0, 1.0, 0.0, 0.0]]))
 
-    names = ("modes", "elements", "leaves", "cells", "element lists", "leaf lists", "control")
+    names = ("modes", "sky", "elements", "leaves", "cells", "element lists", "leaf lists", "control")
     block_sizes = {k: int(len(b)) for k, b in zip(names, blocks, strict=True)}
     texels = np.concatenate(blocks)
     raw = encode_texels(texels, "f16")
@@ -903,7 +1019,8 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
     defines = {
         "KB_PERIOD": f"{cfg.period:.1f}", "KB_RATE": f"{cfg.key_rate:.1f}",
         "KB_KEYS": str(keys.shape[0]), "KB_MQ": str(MQ),
-        "KB_OFF_MODES": str(off_modes), "KB_OFF_ELEM": str(off_elem), "KB_ELEM_TEX": str(3 + 2 * MQ),
+        "KB_OFF_MODES": str(off_modes), "KB_OFF_SKY": str(off_sky), "KB_OFF_ELEM": str(off_elem),
+        "KB_ELEM_TEX": str(3 + 2 * MQ),
         "KB_OFF_LEAF": str(off_leaf), "KB_OFF_CELL": str(off_cell), "KB_OFF_ELIST": str(off_elist),
         "KB_OFF_LLIST": str(off_llist), "KB_CTRL": str(off_ctrl),
         "KB_GRID_X0": f"{cfg.grid_x[0]:.4f}", "KB_GRID_Y0": f"{cfg.grid_y[0]:.4f}", "KB_CELL": f"{cfg.cell:.4f}",
@@ -924,17 +1041,28 @@ def bake(cfg: SimConfig, tree: Tree, sun: Sun, rec: Record) -> Bake:
         "branch_motion_px": {"rms": pca["rms_px"], "max": pca["max_px"]},
         "flutter_energy_captured": {"twist": float(cap_a.mean()), "swing": float(cap_b.mean())},
         "flutter_rms_rad": {"twist": float(rec.alpha.std(axis=0).mean()), "swing": float(rec.beta.std(axis=0).mean())},
+        "flutter_envelope": {"twist": [float(env_a.min()), float(env_a.max())],
+                             "swing": [float(env_b.min()), float(env_b.max())]},
+        "static_load_share": {"twist": _share(rec.alpha, gust_load, s_a), "swing": _share(rec.beta, gust_load, s_b)},
+        "sun": {"min": float(weather.sun.min()), "mean": float(weather.sun.mean())},
         "loop_gap_rel": rec.seam,
         "per_cell": {"max_elements": max_e, "max_leaves": max_l, "mean_leaves": float(np.mean(per_cell))},
         "live_grid": {"element_texels": int(frame_e), "leaf_texels": int(frame_l), "capacity": [cap_e, cap_l],
                       "max_elements": int(max_e_live),
                       "mean_leaves": float(np.mean([f["cells"][:, 3].mean() for f in frames]))},
     }
-    live = live_spec(cfg, tree, sun, rec, dict(
+    live = live_spec(cfg, tree, sun, rec, weather, dict(
         elem=off_elem, elem_tex=3 + 2 * MQ, mq=MQ, const_mode=M, leaf=off_leaf, leaf_tex=7, cells=off_cell,
         elist=off_elist, elist_cap=cap_e, llist=off_llist, llist_cap=cap_l, ctrl=off_ctrl,
         max_elems=max(max_elems, 1), max_leaves=max(max_l, 1), nx=nx, ny=ny))
     return Bake(texels=texels, defines=defines, stats=stats, live=live)
+
+
+def _share(x: np.ndarray, load: np.ndarray, s: np.ndarray) -> float:
+    """Frazione della varianza di x (N, NL) intorno alla media spiegata dalla risposta al carico statico."""
+    d = x - x.mean(axis=0)
+    total = float((d**2).sum())
+    return 1.0 - float(((d - load[:, None] * s) ** 2).sum()) / total if total > 0 else 0.0
 
 
 # ----------------------------------------------------------------------------------------- uscita
@@ -951,10 +1079,12 @@ def run(cfg: SimConfig) -> tuple[Tree, Record, Bake]:
     rng = np.random.default_rng(cfg.seed)
     sun = make_sun(cfg)
     tree = build_tree(cfg, rng, sun)
-    wind = make_wind(cfg, rng, tree.n_elem, tree.n_leaf)
+    weather = make_weather(cfg)
+    wind = make_wind(cfg, rng, tree.n_elem, tree.n_leaf, weather)
     rec = simulate(cfg, tree, wind)
-    out = bake(cfg, tree, sun, rec)
-    out.stats["wind"] = {"mean": float(cfg.wind + wind.u.mean()), "max": float(cfg.wind + wind.u.max())}
+    out = bake(cfg, tree, sun, rec, weather)
+    out.stats["wind"] = {"mean": float((wind.mean + wind.u).mean()), "max": float((wind.mean + wind.u).max())}
+    out.stats["sky"] = weather.segments
     return tree, rec, out
 
 
@@ -963,15 +1093,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=SimConfig.seed)
     ap.add_argument("--period", type=float, default=SimConfig.period, help="loop length in seconds (= timeline)")
     ap.add_argument("--wind", type=float, default=SimConfig.wind, help="mean wind speed, m/s")
+    ap.add_argument("--no-clouds", action="store_true", help="steady sky: no passing clouds")
     ap.add_argument("--out", type=Path, default=ROOT / "examples", help="folder for the data and layout files")
     ap.add_argument("--report", type=Path, default=ROOT / "out" / "komorebi_sim.json")
     args = ap.parse_args(argv)
-    cfg = SimConfig(seed=args.seed, period=args.period, wind=args.wind)
+    cfg = SimConfig(seed=args.seed, period=args.period, wind=args.wind, clouds=not args.no_clouds)
     t0 = time.perf_counter()
     _, _, out = run(cfg)
     st = out.stats
     print(f"simulated {st['elements']} branches/twigs and {st['leaves']} leaves in {time.perf_counter() - t0:.1f} s")
     print(f"  wind: mean {st['wind']['mean']:.2f} m/s, gusts up to {st['wind']['max']:.2f} m/s")
+    sky = ", ".join(f"{g['start']:.1f} s {g['sky']} (sun {100 * g['sun']:.0f}%, wind x{g['wind']:.2f})"
+                    for g in sorted(st["sky"], key=lambda g: g["start"]))
+    print(f"  sky: {sky}")
     gap = st["loop_gap_rel"]
     print(f"  loop gap before closing (x std): branches {gap['theta']:.4f}, twist {gap['alpha']:.4f}, "
           f"swing {gap['beta']:.4f}")
@@ -982,6 +1116,9 @@ def main(argv: list[str] | None = None) -> int:
     fe, fr = st["flutter_energy_captured"], st["flutter_rms_rad"]
     print(f"  leaf flutter: rms twist {fr['twist']:.3f} rad, swing {fr['swing']:.3f} rad; energy kept "
           f"{100 * fe['twist']:.0f}% / {100 * fe['swing']:.0f}% (2 harmonics each)")
+    ev, sl = st["flutter_envelope"], st["static_load_share"]
+    print(f"  flutter envelope: twist {ev['twist'][0]:.2f}-{ev['twist'][1]:.2f}, swing {ev['swing'][0]:.2f}-"
+          f"{ev['swing'][1]:.2f}; static load explains {100 * sl['twist']:.0f}% / {100 * sl['swing']:.0f}%")
     pc = st["per_cell"]
     print(f"  grid: up to {pc['max_elements']} elements and {pc['max_leaves']} leaves per cell "
           f"(mean {pc['mean_leaves']:.1f})")

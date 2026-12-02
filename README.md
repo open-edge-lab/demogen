@@ -176,10 +176,15 @@ that gets hacked: block glitches and hex dumps, then a hijacked broadcast (neon 
 intruder's face) and the slow return, 85 s seamless loop, flash gate at 2/s; its first scene rendered
 with `demogen still` at 8K shows the phosphor stripes and the zone plates that 1080p cannot resolve.
 `komorebi.html` is leaf shadows on a plaster wall at golden hour, and the shader does not invent their motion:
-`scripts/komorebi_sim.py` simulates the wind, the branches and every leaf (seeded, periodic, about 20 s) and
-bakes the result into a data block that the scene reads (below). On the page the same physics also runs live
-(`examples/web/komorebi-live.js`, 240 steps a second): a small panel sets the wind speed and the sunlight, and
-every frame the page rewrites the pose of branches and leaves in the data block with `Player.setData`.
+`scripts/komorebi_sim.py` simulates the wind, the branches and every leaf (seeded, periodic, about 30 s) and
+bakes the result into a data block that the scene reads (below). Every five seconds or so a cloud passes: the
+sunlight dims while the shadows keep their shape, and the wind follows the sky, so the 30 s loop goes from
+bright sun in a light air to a dimmer wall in a fresh breeze. On the page the same physics also runs live
+(`examples/web/komorebi-live.js`, 240 steps a second). A small panel plays that sky loop like a player, with
+the wind and light sliders moving along; paused, the sliders set the wind speed and the sunlight by hand.
+Every frame the page rewrites the pose of branches and leaves and the light in the data block with
+`Player.setData`. Like the controls of a video, the panel shows when the mouse moves over the scene and
+hides after 2 s of stillness, and the pointer hides with it.
 `play` and `inspect` on a single shader of a timeline use that timeline's common code, text, style and data.
 
 **Data for a scene.** A timeline can carry a block of numbers computed offline:
@@ -499,10 +504,15 @@ il volto dell'intruso) e il ritorno lento, loop di 85 s senza giunture, gate fla
 scena resa con `demogen still` in 8K mostra le strisce dei fosfori e i zone plate che a 1080p non si
 vedono. `komorebi.html` sono ombre di foglie su un muro d'intonaco in luce di golden hour, e il loro moto non lo
 inventa lo shader: `scripts/komorebi_sim.py` simula il vento, i rami e ogni foglia (con un seed, in un periodo
-che si chiude, circa 20 s) e cuoce il risultato in un blocco dati che la scena legge (più sotto). Nella
-pagina la stessa fisica gira anche dal vivo (`examples/web/komorebi-live.js`, 240 passi al secondo): un piccolo
-pannello regola la velocità del vento e la luce del sole, e a ogni fotogramma la pagina riscrive nel blocco dati
-la posa di rami e foglie con `Player.setData`.
+che si chiude, circa 30 s) e cuoce il risultato in un blocco dati che la scena legge (più sotto). Più o meno
+ogni cinque secondi passa una nuvola: la luce del sole si attenua mentre le ombre restano quelle, e il vento
+segue il cielo, così il loop di 30 s va dal sole pieno con una bava di vento al muro meno illuminato con una
+brezza tesa. Nella pagina la stessa fisica gira anche dal vivo (`examples/web/komorebi-live.js`, 240 passi al
+secondo). Un piccolo pannello riproduce quel loop del cielo come un player, e i cursori di vento e luce si
+muovono con lui; in pausa i cursori regolano a mano la velocità del vento e la luce del sole. A ogni
+fotogramma la pagina riscrive nel blocco dati la posa di rami e foglie e la luce con `Player.setData`. Come
+i comandi di un video, il pannello compare quando il mouse si muove sull'animazione e si nasconde dopo 2 s di
+mouse fermo, e con lui il puntatore.
 `play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
 timeline.
 

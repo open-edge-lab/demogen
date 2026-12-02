@@ -146,9 +146,10 @@ Un payload può portare un blocco di numeri calcolati prima (una simulazione, un
   `demogen-ready`; in pausa il player non ridisegna, e un `seek(player.currentTime())` mostra i dati nuovi.
 
 Esempio: `examples/web/komorebi.html`, dove `scripts/komorebi_sim.py` simula vento, rami e foglie e lo shader
-ridisegna le ombre dai ~6 500 texel che la simulazione produce. Nella pagina la stessa fisica gira anche dal vivo
-(`examples/web/komorebi-live.js`): il pannello cambia vento e luce e la pagina riscrive con `setData` la posa di
-rami e foglie e la griglia a ogni fotogramma.
+ridisegna le ombre dai ~7 300 texel che la simulazione produce, nuvole di passaggio comprese. Nella pagina la
+stessa fisica gira anche dal vivo (`examples/web/komorebi-live.js`): il pannello riproduce il loop del cielo come
+un piccolo player (i cursori di vento e luce lo seguono, in pausa si muovono a mano) e la pagina riscrive con
+`setData` la posa di rami e foglie, la griglia e la luce a ogni fotogramma.
 
 ## Embed 8bit stile sito (zero banda)
 

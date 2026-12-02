@@ -9,6 +9,6 @@
   "post": { "bloom": { "threshold": 0.85, "intensity": 0.25 } },
   "quality": { "target_fps": 60, "min_scale": 0.5 },
   "scenes": [
-    { "id": "wall", "src": "shaders/komorebi_wall.glsl", "start_bar": 0, "bars": 16, "transition_in": "cut", "transition_bars": 0 }
+    { "id": "wall", "src": "shaders/komorebi_wall.glsl", "start_bar": 0, "bars": 15, "transition_in": "cut", "transition_bars": 0 }
   ]
 }

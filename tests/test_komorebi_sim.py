@@ -2,8 +2,9 @@
 
 Su una chioma piccola e un loop corto (circa 2 s): il moto dipende solo dal seed, i numeri sono finiti e
 stanno in half float, il loop si chiude senza scatti, le ampiezze sono quelle di una brezza (non un
-ramo immobile né un'esplosione), il layout `#define` descrive esattamente il blocco dati. Gli ultimi
-test controllano che i file generati in `examples/` siano coerenti tra loro e con la timeline.
+ramo immobile né un'esplosione), il layout `#define` descrive esattamente il blocco dati. Il cielo (nuvole di
+passaggio) è periodico, parte col sole pieno e cambia ogni ~5 s, e il vento lo segue. Gli ultimi test
+controllano che i file generati in `examples/` siano coerenti tra loro e con la timeline.
 """
 
 from __future__ import annotations
@@ -50,16 +51,17 @@ def _defines(text: str) -> dict[str, str]:
 
 def _check_layout(d: dict[str, str], n_texels: int) -> None:
     """Il layout descrive il blocco: blocchi in ordine, dimensioni coerenti con conteggi e griglia."""
-    offs = [int(d[k]) for k in ("KB_OFF_MODES", "KB_OFF_ELEM", "KB_OFF_LEAF", "KB_OFF_CELL", "KB_OFF_ELIST",
-                                "KB_OFF_LLIST")]
-    assert offs[0] == 0 and offs == sorted(offs) and offs[-1] < n_texels, f"block offsets {offs} / {n_texels}"
+    offs = [int(d[k]) for k in ("KB_OFF_MODES", "KB_OFF_SKY", "KB_OFF_ELEM", "KB_OFF_LEAF", "KB_OFF_CELL",
+                                "KB_OFF_ELIST", "KB_OFF_LLIST", "KB_CTRL")]
+    assert offs[0] == 0 and offs == sorted(offs) and offs[-1] == n_texels - 1, f"block offsets {offs} / {n_texels}"
     keys, mq = int(d["KB_KEYS"]), int(d["KB_MQ"])
     assert keys == round(float(d["KB_PERIOD"]) * float(d["KB_RATE"])), "key frames do not span the period"
     assert offs[1] == keys * mq, "modes block size != KB_KEYS * KB_MQ"
+    assert offs[2] - offs[1] == keys, "sky block: one texel per key frame"
     assert int(d["KB_ELEM_TEX"]) == 3 + 2 * mq
-    assert (offs[2] - offs[1]) % int(d["KB_ELEM_TEX"]) == 0, "elements block is not whole records"
-    assert (offs[3] - offs[2]) % 7 == 0, "leaves block is not whole 7-texel records"
-    assert offs[4] - offs[3] == int(d["KB_GRID_NX"]) * int(d["KB_GRID_NY"]), "one texel per grid cell"
+    assert (offs[3] - offs[2]) % int(d["KB_ELEM_TEX"]) == 0, "elements block is not whole records"
+    assert (offs[4] - offs[3]) % 7 == 0, "leaves block is not whole 7-texel records"
+    assert offs[5] - offs[4] == int(d["KB_GRID_NX"]) * int(d["KB_GRID_NY"]), "one texel per grid cell"
 
 
 def test_stesso_seed_stessi_dati_seed_diverso_dati_diversi(sim, small) -> None:
@@ -102,6 +104,31 @@ def test_ampiezze_da_brezza(sim, small) -> None:
     assert out.stats["modes"] < _small(sim).max_modes and worst <= _small(sim).pca_px, f"PCA error {worst:.2f} px"
 
 
+def test_cielo_periodico_che_parte_al_sole(sim) -> None:
+    """Le nuvole cambiano ogni ~5 s, due tratti vicini sono diversi, il primo (intorno all'istante 0) è sereno,
+    il loop si chiude; il vento sale sotto le nuvole e ha media 1. Senza nuvole il cielo è fermo."""
+    cfg = sim.SimConfig()
+    w = sim.make_weather(cfg)
+    n = round(cfg.period / cfg.dt)
+    assert w.sun.shape == w.wind.shape == (n,)
+    segs = sorted(w.segments, key=lambda g: g["start"])
+    starts = [g["start"] for g in segs] + [segs[0]["start"] + cfg.period]
+    lengths = np.diff(starts)
+    assert len(segs) == 6 and lengths.min() > 3.0 and lengths.max() < 7.0, f"sky segments {lengths}"
+    kinds = [g["sky"] for g in segs]
+    assert all(kinds[i] != kinds[i - 1] for i in range(len(kinds))) and "cloud" in kinds
+    # le nuvole attenuano il sole (le ombre restano): mai buio, mai pieno sotto la nuvola
+    assert w.sun[0] > 0.99 and w.sun.max() <= 1.0, "the poster is in full sun"
+    assert 0.25 <= w.sun.min() < 0.5, f"the thickest cloud leaves {w.sun.min():.2f} of the sun"
+    assert abs(w.wind.mean() - 1.0) < 1e-9
+    # seam: il campione dopo l'ultimo (il primo) è vicino come due campioni vicini qualsiasi
+    for x in (w.sun, w.wind):
+        assert abs(x[0] - x[-1]) <= np.abs(np.diff(x)).max() + 1e-12
+    assert np.corrcoef(1.0 - w.sun, w.wind)[0, 1] > 0.7, "the wind does not freshen under the clouds"
+    calm = sim.make_weather(sim.SimConfig(clouds=False))
+    assert np.all(calm.sun == 1.0) and np.all(calm.wind == 1.0)
+
+
 def test_layout_descrive_il_blocco(sim, small) -> None:
     _, _, out = small
     text = sim.layout_glsl(_small(sim), out.defines)
@@ -120,3 +147,9 @@ def test_file_di_esempio_coerenti_con_timeline() -> None:
     bars = sum(s["bars"] for s in spec["scenes"])
     duration = bars * spec["beats_per_bar"] * 60.0 / spec["bpm"]
     assert float(d["KB_PERIOD"]) == pytest.approx(duration), "KB_PERIOD must equal the timeline length"
+    # cielo: il sole del blocco è quello che legge la pagina; il tremolio è più forte dove il vento rinforza
+    sky = texels[int(d["KB_OFF_SKY"]):int(d["KB_OFF_ELEM"])].astype(np.float64)
+    weather = json.loads((EXAMPLES / "komorebi.live.json").read_text(encoding="utf-8"))["weather"]
+    assert np.allclose(sky[:, 0], weather["sun"], atol=2e-3), "sky block and live data disagree on the sun"
+    for col in (1, 2):
+        assert np.corrcoef(sky[:, col], np.asarray(weather["wind"]) ** 2)[0, 1] > 0.7, "flutter ignores the wind"

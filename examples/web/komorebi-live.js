@@ -11,6 +11,10 @@
 // casuali (processo di Poisson) e ritardo di convezione dal registro delle raffiche. La simulazione parte dallo
 // stato all'istante 0 del loop (spec.state0), cioè dalla posa del poster.
 //
+// Nuvole di passaggio: il loop del cielo (spec.weather, lo stesso della scena registrata) si riproduce come un
+// piccolo player e porta vento e intensità del sole; fermo, vento e luce si scelgono a mano. La luce la scrive
+// la pagina nel texel di controllo (il cielo registrato dello shader resta spento).
+//
 // Script classico (niente moduli: la pagina si apre anche da file://); in Node si carica con require per i test.
 
 (function (root) {
@@ -86,6 +90,18 @@
       }
       return out;
     }
+  }
+
+  // cielo registrato al tempo t del loop, fra due campioni: vento (multiplo di spec.wind) e intensità del sole
+  function skyAt(spec, t) {
+    const W = spec.weather;
+    const n = W.wind.length;
+    const u = (((t % spec.period) + spec.period) % spec.period) * W.rate;
+    const i = Math.floor(u);
+    const f = u - i;
+    const a = i % n;
+    const b = (i + 1) % n;
+    return { wind: W.wind[a] + (W.wind[b] - W.wind[a]) * f, sun: W.sun[a] + (W.sun[b] - W.sun[a]) * f };
   }
 
   const v3 = (arr, i) => [arr[i][0], arr[i][1], arr[i][2]];
@@ -179,7 +195,7 @@
       this.kinematics();
 
       // vento: raffiche (u, v, w) nel registro, turbolenza fine per elemento (3 componenti) e per foglia
-      this.base = new Band(3, 1 / 32, Math.max(S.wind / 24, 0.05), this.dt, rnd);
+      this.base = new Band(3, 1 / S.period, Math.max(S.wind / 24, 0.05), this.dt, rnd);
       this.elemLocal = new Band(3 * E, 0.3, 1.5, this.dt, rnd);
       this.leafLocal = new Band(NL, 0.5, 3.0, this.dt, rnd);
       this.hist = new Float64Array(3 * HISTORY);
@@ -200,6 +216,8 @@
         this.xl[i] = x;
       }
       this.xmin = Math.min(...this.xe, ...this.xl);
+      this.de = new Float64Array(E);
+      this.dl = new Float64Array(NL);
       this.setWind(S.wind);
     }
 
@@ -210,10 +228,10 @@
     /** Velocità media del vento, m/s: cambia intensità delle raffiche, turbolenza e ritardo di convezione. */
     setWind(U) {
       this.U = Math.max(0, U);
-      this.base.setBand(1 / 32, Math.max(this.U / 24, 0.05));
+      this.base.setBand(1 / this.S.period, Math.max(this.U / 24, 0.05));
       const inv = 1 / Math.max(this.U, 0.5) / this.dt;
-      this.de = this.xe.map((x) => (x - this.xmin) * inv);
-      this.dl = this.xl.map((x) => (x - this.xmin) * inv);
+      for (let k = 0; k < this.E; k++) this.de[k] = (this.xe[k] - this.xmin) * inv;
+      for (let i = 0; i < this.NL; i++) this.dl[i] = (this.xl[i] - this.xmin) * inv;
     }
 
     // raffiche (u, v, w) al ritardo d passi, interpolate sul registro
@@ -383,9 +401,9 @@
         m.set([el.L[k] * el.d0[k][0], el.L[k] * el.d0[k][1], el.L[k] * el.d0[k][2], el.parent[k]], o + 4);
         m.set([...el.a2[k], 0], o + 8);
       }
-      // foglie: t6 (mezza larghezza); t3, t4, t5 a zero (niente armoniche)
+      // foglie: t6 (mezza larghezza, risposte al carico statico a zero); t3, t4, t5 a zero (niente armoniche)
       for (let i = 0; i < NL; i++) m[4 * (L.leaf + i * L.leaf_tex + 6 - this.base)] = S.leaf.half_wid[i];
-      this.light = 1;
+      this.light = 1; // intensità del sole; il secondo canale del controllo resta 0: il cielo registrato no
       // griglia: per cella le coppie (elemento, foglie) e le foglie, in ordine di rango
       this.byRank = [...Array(E).keys()].sort((p, q) => el.rank[p] - el.rank[q]);
       this.leavesOf = Array.from({ length: E }, () => []);
@@ -572,11 +590,23 @@
 
   /**
    * Avvia il vento dal vivo su un elemento <demogen-player> (o su un Player già caricato).
-   * Ritorna { setWind(m/s), setLight(x), wind, light, stats() }.
+   *
+   * Il loop del cielo (spec.weather, spec.period secondi) è un piccolo player. In riproduzione porta vento e luce
+   * lungo le nuvole registrate: il vento è spec.wind per il fattore del cielo, la luce l'intensità del sole del
+   * loop. Fermo, vento e luce sono quelli scelti a mano: setWind e setLight fermano il loop (la mano prende il
+   * comando), play lo fa ripartire da dove era, e vento e luce lo raggiungono in meno di un secondo.
+   * Ritorna { play(), pause(), seek(s), playing, time, period, setWind(m/s), setLight(x), wind, light, stats(),
+   * stop() }: la pagina legge wind, light e time per muovere i cursori.
    */
   function start(target, spec, opts = {}) {
     const sim = new Sim(spec, opts.seed);
     const writer = new Writer(spec);
+    const period = spec.period;
+    let playing = opts.loop !== false;
+    let loopT = 0; // tempo nel loop del cielo, s
+    let wind = sim.U; // vento e luce che vede la scena (e che mostrano i cursori)
+    let light = 1;
+    let glide = 0; // s: dopo play o seek vento e luce raggiungono il loop invece di saltare
     let player = null;
     let last = 0;
     let acc = 0;
@@ -589,13 +619,34 @@
       player.setData(writer.base, writer.write(sim));
       dirty = false;
     };
+    const apply = () => {
+      if (Math.abs(wind - sim.U) > 1e-4) sim.setWind(wind);
+      writer.light = light;
+      dirty = true;
+    };
+    // vento e luce verso il cielo del loop all'istante loopT; durante glide ci si avvicina (τ = 0,25 s)
+    const follow = (dt) => {
+      const s = skyAt(spec, loopT);
+      const tw = Math.min(spec.wind * s.wind, spec.wind_max);
+      const k = glide > 0 && dt < 1 ? 1 - Math.exp(-dt / 0.25) : 1;
+      wind += (tw - wind) * k;
+      light += (s.sun - light) * k;
+      glide = Math.max(glide - dt, 0);
+      apply();
+    };
+    // wind con i valori iniziali del loop (il fotogramma 0 è quello del poster)
+    follow(1);
+
     const tick = (now) => {
       raf = requestAnimationFrame(tick);
       if (!player) return;
       if (player.isPlaying && !player.suspended) {
         // il tempo del vento segue l'orologio della pagina; dopo una pausa riparte da dove era
-        if (last) acc += Math.min((now - last) / 1000, 0.1);
+        const dt = last ? Math.min((now - last) / 1000, 0.1) : 0;
         last = now;
+        acc += dt;
+        if (playing) loopT = (loopT + dt) % period;
+        if (playing || glide > 0) follow(dt);
         const t0 = performance.now();
         while (acc >= sim.dt) {
           sim.step();
@@ -609,6 +660,7 @@
         }
       } else {
         last = 0;
+        if (glide > 0) follow(1); // scena ferma: niente transizione, il valore subito
         // in pausa il player non ridisegna: un cambio di luce (o di vento) si vede con un seek sul posto
         if (dirty) {
           upload();
@@ -626,19 +678,47 @@
     raf = requestAnimationFrame(tick);
 
     return {
-      setWind(u) {
-        sim.setWind(Math.min(Math.max(u, 0), spec.wind_max));
-        dirty = true;
+      /** Fa ripartire il loop del cielo: vento e luce tornano a seguirlo. */
+      play() {
+        playing = true;
+        glide = 1;
       },
+      /** Ferma il loop: vento e luce restano dove sono finché non si muovono a mano. */
+      pause() {
+        playing = false;
+        glide = 0;
+      },
+      /** Porta il loop all'istante s (secondi): vento e luce raggiungono quel momento del cielo. */
+      seek(s) {
+        loopT = ((s % period) + period) % period;
+        glide = 1;
+      },
+      get playing() {
+        return playing;
+      },
+      get time() {
+        return loopT;
+      },
+      period,
+      /** Vento a mano (m/s): ferma il loop. */
+      setWind(u) {
+        playing = false;
+        glide = 0;
+        wind = Math.min(Math.max(u, 0), spec.wind_max);
+        apply();
+      },
+      /** Luce a mano (1 = sole pieno): ferma il loop. */
       setLight(x) {
-        writer.light = Math.max(0, x);
-        dirty = true;
+        playing = false;
+        glide = 0;
+        light = Math.max(0, x);
+        apply();
       },
       get wind() {
-        return sim.U;
+        return wind;
       },
       get light() {
-        return writer.light;
+        return light;
       },
       stats() {
         return { t: sim.t, frames, stepMs, overflow: writer.overflow, used: writer.used };
@@ -649,7 +729,7 @@
     };
   }
 
-  const api = { start, Sim, Writer };
+  const api = { start, skyAt, Sim, Writer };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.KomorebiLive = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
