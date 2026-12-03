@@ -37,8 +37,8 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   `whisker-hunt.html` vengono da `demogen bundle`: titolo, descrizione e selettore stanno nella schermata
   iniziale (`#hud`), aggiunta a mano, che va rimessa dopo averle rigenerate (`tests/test_site.py` lo segnala).
 - `previews/` — anteprime WebP della homepage: 1280×720 per komorebi, 800×450 per le altre. Sono fotogrammi del
-  payload della pagina resi con `demogen poster` (komorebi t=16, col sole pieno, dead channel t=39, whisker hunt t=6.13, penguin
-  t=8, 8bit t=6.4, M1 t=7.68), per esempio
+  payload della pagina resi con `demogen poster` (komorebi t=16, col sole pieno, snell window t=9 con
+  `--quality 50`, dead channel t=39, whisker hunt t=6.13, penguin t=8, 8bit t=6.4, M1 t=7.68), per esempio
   `uv run demogen poster examples/whisker_hunt.timeline.json --time 6.13 --width 800 --height 450 --out out`,
   poi il `.poster.webp` prodotto va copiato in `previews/whisker-hunt.webp`; edge horizon ed edge field invece sono schermate della
   pagina intera a 1280×720 (con la hero e il testo, edge field col puntatore sopra la griglia), ridotte a 800×450.
@@ -143,6 +143,43 @@ sito si monta con `npm run build && npm run site` in `out/site/`
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/komorebi.html'); d=p.Path('examples/komorebi.live.json').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<script type=\"application/json\" id=\"kb-live\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
   uv run demogen poster examples/komorebi.timeline.json --out examples/web
   uv run demogen poster examples/komorebi.timeline.json --time 16 --width 1280 --height 720 --out out   # poi in previews/komorebi.webp
+  ```
+
+- `snell.html` — **"snell window"**, pagina autonoma (player e payload dentro l'HTML), sorella di komorebi:
+  cinque metri sott'acqua in mare aperto, lo sguardo verso la superficie. In alto la finestra di Snell (tutto il
+  cielo in un cono di 48,6° attorno allo zenit, rifrazione con n = 1,333 e Fresnel; fuori, la riflessione totale
+  del blu profondo), le lame di luce che le onde corte concentrano nell'acqua (caustiche nel volume: 1/|det J|
+  dall'hessiana delle 8 onde più curve, lungo ogni raggio di vista, con diffusione in avanti di Henyey-Greenstein
+  e assorbimento per canale) e tre strati di neve marina che scendono, ondeggiano col mare lungo e si accendono
+  dentro le lame. Le onde le sceglie `scripts/snell_sea.py`: 26 onde di un mare di vento di costa (spettro di
+  Donelan-Hamilton-Hui, vento 5 m/s su 2 km, distribuzione direzionale di Mitsuyasu, da 13 cm a qualche metro) più
+  2 di mare lungo, ognuna d'acqua profonda (ω² = g k) con un numero intero di oscillazioni nei 30 s, quindi il
+  loop si chiude esatto; le nuvole di passaggio sono quelle di komorebi (`make_weather`), e il vento che portano
+  cambia le onde corte. Direzioni, frequenze e fasi sono costanti GLSL in `examples/snell_layout.glsl`
+  (generato); nel blocco dati `examples/snell.data.bin` (308 texel f32) stanno solo le ampiezze, 4 per texel, il
+  cielo a 10 fotogrammi chiave al secondo e il texel di controllo (altezza del sole, profondità, luce, peso del
+  cielo registrato). Loop di 30 s, profilo modern, payload ~8 KB gzip; poster `snell.poster.webp` (~75 KB a
+  qualità 40: grana e dithering si comprimono male), `max-dpr="1"`. Sull'Intel UHD 620 a 1080p costa ~36 ms medi
+  (p95 ~46), come komorebi; gate flash a 2/s (a 30 fps 128×72 e a 60 fps 256×144). Nella pagina
+  `snell-live.js` (~4 KB gzip) con i dati delle onde inline in `<script id="sw-live">` (da
+  `examples/snell.live.json`): il pannello è un piccolo player del loop del cielo come in komorebi (vento 1–10 m/s
+  coi nomi Beaufort e luce 20–150% seguono le nuvole, in pausa si muovono a mano), più altezza del sole (20–85°) e
+  profondità (2–20 m) sempre a mano. Il vento cambia le ampiezze delle onde corte con lo spettro di quel vento
+  (`ampAt`, la stessa formula di `amp_at` nello script: una modifica va fatta in tutti e due), e le onde lo
+  raggiungono in circa un secondo; la pagina riscrive con `Player.setData` le ampiezze e il texel di controllo
+  solo quando cambiano. Lo sguardo segue un poco il puntatore (`uMouse`, ±8°, torna al centro quando il
+  puntatore esce). Pannello e puntatore si nascondono dopo 2 s di mouse fermo, come in komorebi. Sorgenti:
+  `examples/snell.timeline.json` + `examples/snell_common.glsl` + `examples/snell_layout.glsl` (generato) +
+  `examples/snell.data.bin` (generato) + `examples/snell.live.json` (generato) +
+  `examples/shaders/snell_water.glsl` + `snell-live.js`. Per rigenerare dati, payload e onde inline, poster e
+  anteprima:
+  ```bash
+  uv run python scripts/snell_sea.py --seed 7 --wind 5   # anche snell_layout.glsl, snell.live.json e out/snell_sea.json
+  uv run demogen bundle examples/snell.timeline.json --out out/sw
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/snell.html'); d=p.Path('out/sw/snell.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"sea\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/snell.html'); d=p.Path('examples/snell.live.json').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<script type=\"application/json\" id=\"sw-live\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run demogen poster examples/snell.timeline.json --quality 40 --out examples/web
+  uv run demogen poster examples/snell.timeline.json --time 9 --width 800 --height 450 --quality 50 --out out   # poi in previews/snell.webp
   ```
 
 - `dead-channel.html` — **"dead channel"**, pagina autonoma (player e payload dentro l'HTML): un

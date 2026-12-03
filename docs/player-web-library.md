@@ -151,6 +151,13 @@ stessa fisica gira anche dal vivo (`examples/web/komorebi-live.js`): il pannello
 un piccolo player (i cursori di vento e luce lo seguono, in pausa si muovono a mano) e la pagina riscrive con
 `setData` la posa di rami e foglie, la griglia e la luce a ogni fotogramma.
 
+Secondo esempio, con pochi texel: `examples/web/snell.html`. Lì le onde sono analitiche nello shader (direzioni,
+frequenze e fasi sono costanti GLSL generate da `scripts/snell_sea.py`, leggere il blocco dati in ogni pixel per
+ogni onda costerebbe troppo) e nel blocco stanno solo le 28 ampiezze, 4 per texel, il cielo del loop e un texel
+di controllo. `examples/web/snell-live.js` riscrive le ampiezze (7 texel da `offset` 0) quando cambia il vento e
+il texel di controllo (altezza del sole, profondità, luce, peso del cielo registrato a 0) quando si muove un
+cursore: due chiamate a `setData`, solo nei fotogrammi in cui qualcosa cambia.
+
 ## Embed 8bit stile sito (zero banda)
 
 Vedi `examples/web/8bit.html`: un `<demogen-player>` 320×180 (profilo retro,

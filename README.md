@@ -185,6 +185,14 @@ the wind and light sliders moving along; paused, the sliders set the wind speed 
 Every frame the page rewrites the pose of branches and leaves and the light in the data block with
 `Player.setData`. Like the controls of a video, the panel shows when the mouse moves over the scene and
 hides after 2 s of stillness, and the pointer hides with it.
+`snell.html` is its sister scene: five metres under the sea, looking up. The whole sky squeezes into Snell's
+window (48.6° from straight up), outside it the surface mirrors the deep blue, and the waves focus the sun into
+blades of light that cut the water, with marine snow that lights up as it drifts through them.
+`scripts/snell_sea.py` picks 28 deep-water waves from the spectrum of a coastal wind sea (Donelan, Hamilton and
+Hui, every wave a whole number of times in the 30 s loop) and the same passing clouds as komorebi; the shader
+draws refraction, absorption and the caustic blades from them. On the page (`examples/web/snell-live.js`) the
+wind slider changes the short waves through the same spectrum, and light, sun height and depth go straight to
+the shader; the pointer turns the view a little.
 `play` and `inspect` on a single shader of a timeline use that timeline's common code, text, style and data.
 
 **Data for a scene.** A timeline can carry a block of numbers computed offline:
@@ -513,6 +521,14 @@ muovono con lui; in pausa i cursori regolano a mano la velocità del vento e la 
 fotogramma la pagina riscrive nel blocco dati la posa di rami e foglie e la luce con `Player.setData`. Come
 i comandi di un video, il pannello compare quando il mouse si muove sull'animazione e si nasconde dopo 2 s di
 mouse fermo, e con lui il puntatore.
+`snell.html` è la scena sorella: cinque metri sott'acqua, lo sguardo in su. Tutto il cielo si stringe nella
+finestra di Snell (48,6° attorno allo zenit), fuori la superficie fa da specchio al blu profondo, e le onde
+concentrano il sole in lame di luce che tagliano l'acqua, con la neve marina che si accende quando ci passa
+dentro. `scripts/snell_sea.py` sceglie 28 onde d'acqua profonda dallo spettro di un mare di vento di costa
+(Donelan, Hamilton e Hui, ogni onda un numero intero di volte nel loop di 30 s) e le stesse nuvole di passaggio di
+komorebi; lo shader ne ricava rifrazione, assorbimento e le lame delle caustiche. Nella pagina
+(`examples/web/snell-live.js`) il cursore del vento cambia le onde corte con lo stesso spettro, e luce, altezza
+del sole e profondità vanno dritte allo shader; il puntatore gira un poco lo sguardo.
 `play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
 timeline.
 
