@@ -148,37 +148,62 @@ sito si monta con `npm run build && npm run site` in `out/site/`
 - `snell.html` — **"snell window"**, pagina autonoma (player e payload dentro l'HTML), sorella di komorebi:
   cinque metri sott'acqua in mare aperto, lo sguardo verso la superficie. In alto la finestra di Snell (tutto il
   cielo in un cono di 48,6° attorno allo zenit, rifrazione con n = 1,333 e Fresnel; fuori, la riflessione totale
-  del blu profondo), le lame di luce che le onde corte concentrano nell'acqua (caustiche nel volume: 1/|det J|
-  dall'hessiana delle 8 onde più curve, lungo ogni raggio di vista, con diffusione in avanti di Henyey-Greenstein
-  e assorbimento per canale) e tre strati di neve marina che scendono, ondeggiano col mare lungo e si accendono
-  dentro le lame. Le onde le sceglie `scripts/snell_sea.py`: 26 onde di un mare di vento di costa (spettro di
+  del blu profondo), le lame di luce che le onde di un metro o due concentrano nell'acqua (caustiche nel volume:
+  1/|det J| dall'hessiana delle 8 onde più curve fra quelle lunghe 0,7–3,5 m, lungo ogni raggio di vista, con
+  diffusione in avanti di Henyey-Greenstein e assorbimento per canale) e due strati di neve marina sfocata che
+  scendono e si schiariscono dentro le lame. Resa opaca: la camera mette a fuoco l'acqua (onde corte sciolte,
+  bordo della finestra sfumato, sole senza disco), neri sollevati e grana come komorebi. Le onde vanno al
+  rallentatore (`time_scale` 0,35 nello script): a velocità vera le lame tremolavano su quasi tutto lo schermo
+  fra 1 e 3 Hz e il pulviscolo ondeggiava tutto insieme col mare lungo, e davano nausea. Le onde le sceglie `scripts/snell_sea.py`: 26 onde di un mare di vento di costa (spettro di
   Donelan-Hamilton-Hui, vento 5 m/s su 2 km, distribuzione direzionale di Mitsuyasu, da 13 cm a qualche metro) più
-  2 di mare lungo, ognuna d'acqua profonda (ω² = g k) con un numero intero di oscillazioni nei 30 s, quindi il
-  loop si chiude esatto; le nuvole di passaggio sono quelle di komorebi (`make_weather`), e il vento che portano
+  2 di mare lungo, ognuna d'acqua profonda (ω² = g k) con un numero intero di oscillazioni nei 30 s (al
+  rallentatore), quindi il loop si chiude esatto; le nuvole di passaggio sono quelle di komorebi (`make_weather`), e il vento che portano
   cambia le onde corte. Direzioni, frequenze e fasi sono costanti GLSL in `examples/snell_layout.glsl`
   (generato); nel blocco dati `examples/snell.data.bin` (308 texel f32) stanno solo le ampiezze, 4 per texel, il
   cielo a 10 fotogrammi chiave al secondo e il texel di controllo (altezza del sole, profondità, luce, peso del
-  cielo registrato). Loop di 30 s, profilo modern, payload ~8 KB gzip; poster `snell.poster.webp` (~75 KB a
-  qualità 40: grana e dithering si comprimono male), `max-dpr="1"`. Sull'Intel UHD 620 a 1080p costa ~36 ms medi
-  (p95 ~46), come komorebi; gate flash a 2/s (a 30 fps 128×72 e a 60 fps 256×144). Nella pagina
+  cielo registrato). Loop di 30 s, profilo modern, payload ~8 KB gzip; poster `snell.poster.webp` (~17 KB a
+  qualità 60), `max-dpr="1"`. Sull'Intel UHD 620 a 1080p costa ~38 ms medi, meno di komorebi misurato subito
+  dopo; gate flash a 1/s (a 30 fps 128×72 e a 60 fps 256×144). Nella pagina
   `snell-live.js` (~4 KB gzip) con i dati delle onde inline in `<script id="sw-live">` (da
   `examples/snell.live.json`): il pannello è un piccolo player del loop del cielo come in komorebi (vento 1–10 m/s
   coi nomi Beaufort e luce 20–150% seguono le nuvole, in pausa si muovono a mano), più altezza del sole (20–85°) e
   profondità (2–20 m) sempre a mano. Il vento cambia le ampiezze delle onde corte con lo spettro di quel vento
   (`ampAt`, la stessa formula di `amp_at` nello script: una modifica va fatta in tutti e due), e le onde lo
   raggiungono in circa un secondo; la pagina riscrive con `Player.setData` le ampiezze e il texel di controllo
-  solo quando cambiano. Lo sguardo segue un poco il puntatore (`uMouse`, ±8°, torna al centro quando il
-  puntatore esce). Pannello e puntatore si nascondono dopo 2 s di mouse fermo, come in komorebi. Sorgenti:
-  `examples/snell.timeline.json` + `examples/snell_common.glsl` + `examples/snell_layout.glsl` (generato) +
-  `examples/snell.data.bin` (generato) + `examples/snell.live.json` (generato) +
-  `examples/shaders/snell_water.glsl` + `snell-live.js`. Per rigenerare dati, payload e onde inline, poster e
-  anteprima:
+  solo quando cambiano. Lo sguardo segue un poco il puntatore (`uMouse`, ±4°, torna al centro quando il
+  puntatore esce). Pannello e puntatore si nascondono dopo 2 s di mouse fermo, come in komorebi.
+  **Vista in giù**: la riga "View" del pannello (Up/Down) gira la camera verso il fondo sullo stesso mare
+  (`examples/snell_deep.timeline.json` + `examples/shaders/snell_deep.glsl`, stesso common e stesso blocco dati,
+  payload ~7 KB gzip). Sguardo a -49°, un po' di lato rispetto alla luce: le lame, quasi parallele alla luce
+  rifratta, convergono nel suo punto di fuga nel terzo basso (col sole basso sale verso il centro). Lame nette:
+  lenti più forti (`SD_LENS` 2,5, fuochi a 4–12 m), fuochi stretti (`SD_EPS`), poca sfocatura con la profondità e
+  la luce debole fra le lame tolta (`SD_FLOOR`); fra due campioni lungo il raggio non si prende un punto ma la
+  media di C^1,5 col det lineare, dalla primitiva in forma chiusa (`sdPrim`): con i campioni puntuali le lame
+  sottili lasciavano una trama a righine. 10–30 campioni secondo quanto il raggio corre sulla superficie (~29 in
+  media; il passo sulla superficie resta sotto ~0,3 m, più lungo la trama torna); al tetto, di lato, il raggio si
+  accorcia da 14 fino a 10 m invece di allungare il passo, mentre vicino al punto di fuga resta intero: la piega
+  luminosa delle lame che si vede lì nasce in fondo, e con 11 m per tutti spariva. Nel ciclo avanza solo il seno
+  delle fasi, con la ricorrenza di Chebyshev. Niente superficie in quadro e niente neve marina. Sull'Intel UHD
+  620 a 1080p costa ~1,05 volte komorebi (la vista in su ~0,85 volte), misurati uno dopo l'altro; gate flash a 1/s;
+  tremolio 1–3 Hz rms 0,019 sul 2% dello schermo (komorebi 0,021 sul 12%), 3–15 Hz 0,020 (komorebi 0,008: bordi
+  netti che si muovono, più la grana). Il secondo player sta in
+  `<template id="sw-down-tpl">` e nasce al primo Down (chi resta in su non paga la compilazione); al cambio
+  riparte dallo stesso istante del mare, compare o sparisce con una dissolvenza di 0,6 s (subito con "riduci
+  movimento") quando l'altro ha già disegnato, e quello coperto va in `display: none` e si sospende.
+  `snell-live.js` scrive gli stessi dati a tutti i player (`start([...])`, `add()`); il loop del cielo avanza
+  finché uno si vede. Pagina ~28 KB gzip con lo script. Sorgenti:
+  `examples/snell.timeline.json` + `examples/snell_deep.timeline.json` + `examples/snell_common.glsl` +
+  `examples/snell_layout.glsl` (generato) + `examples/snell.data.bin` (generato) + `examples/snell.live.json`
+  (generato) + `examples/shaders/snell_water.glsl` + `examples/shaders/snell_deep.glsl` + `snell-live.js`. Per
+  rigenerare dati, payload e onde inline, poster e anteprima:
   ```bash
   uv run python scripts/snell_sea.py --seed 7 --wind 5   # anche snell_layout.glsl, snell.live.json e out/snell_sea.json
   uv run demogen bundle examples/snell.timeline.json --out out/sw
+  uv run demogen bundle examples/snell_deep.timeline.json --out out/sd
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/snell.html'); d=p.Path('out/sw/snell.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"sea\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
+  uv run python -c "import re,pathlib as p; f=p.Path('examples/web/snell.html'); d=p.Path('out/sd/snell-deep.demo').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<demogen-player id=\"sea-down\"[^>]*>\s*<script type=\"application/json\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
   uv run python -c "import re,pathlib as p; f=p.Path('examples/web/snell.html'); d=p.Path('examples/snell.live.json').read_text(encoding='utf-8').strip(); f.write_text(re.sub(r'(<script type=\"application/json\" id=\"sw-live\">).*?(</script>)', lambda m: m[1]+d+m[2], f.read_text(encoding='utf-8'), count=1, flags=re.S), encoding='utf-8')"
-  uv run demogen poster examples/snell.timeline.json --quality 40 --out examples/web
+  uv run demogen poster examples/snell.timeline.json --quality 60 --out examples/web
   uv run demogen poster examples/snell.timeline.json --time 9 --width 800 --height 450 --quality 50 --out out   # poi in previews/snell.webp
   ```
 

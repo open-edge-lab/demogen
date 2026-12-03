@@ -27,8 +27,14 @@
     .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px 40px;
            padding-bottom: 36px; margin-bottom: 48px; border-bottom: 1px solid var(--rule); }
     .top h1 { margin: 0; font: 400 clamp(64px, 11vw, 140px)/.9 var(--serif); letter-spacing: -.035em; }
-    .top .lead { grid-column: 1 / -1; margin: 18px 0 0; max-width: 40rem; color: var(--dim); }
-    .langs { grid-column: 2; grid-row: 1; align-self: start; margin: 0; display: flex; gap: 2px; }
+    .top .lead { grid-column: 1; grid-row: 2; margin: 18px 0 0; max-width: 40rem; color: var(--dim); }
+    .langs { grid-column: 2; grid-row: 1; align-self: start; justify-self: end; margin: 0; display: flex; gap: 2px; }
+    /* il repository e il sito di chi lo fa: in un angolo, nel colore del testo secondario */
+    .elsewhere { grid-column: 2; grid-row: 2; align-self: end; margin: 0; display: flex; flex-direction: column;
+                 align-items: flex-end; gap: 2px; font-size: 14px; line-height: 1.5; }
+    .elsewhere a { color: var(--dim); text-decoration: underline 1px transparent; text-underline-offset: 4px;
+                   transition: color .2s, text-decoration-color .2s; }
+    .elsewhere a:hover, .elsewhere a:focus-visible { color: var(--paper); text-decoration-color: currentColor; }
     .langs button { font: 600 14px/1 var(--sans); color: var(--dim); background: none; border: 0; padding: 8px 10px;
                     border-radius: 6px; cursor: pointer; }
     .langs button[aria-pressed="true"] { color: var(--paper); background: var(--rule); }
@@ -57,6 +63,9 @@
 
     @media (max-width: 820px) {
       .feature, .works { grid-template-columns: minmax(0, 1fr); }
+      .top .lead { grid-column: 1 / -1; }
+      .elsewhere { grid-column: 1 / -1; grid-row: 3; flex-direction: row; flex-wrap: wrap; gap: 2px 20px;
+                   margin-top: 12px; }
       .feature { gap: 4px; }
       .feature h2 { margin-top: 18px; }
     }
@@ -102,6 +111,11 @@
         kilobyte di codice shader che il player demogen esegue dal vivo nella pagina, senza file video. Il peso
         accanto a ogni demo è quanto si scarica, compresso, oltre ai 14 KB del player. Alcune contengono sfarfallii
         e glitch.</p>
+      <p class="elsewhere">
+        <a href="https://github.com/open-edge-lab/demogen"><span lang="en">Source on GitHub</span><span
+          lang="it">Codice su GitHub</span></a>
+        <a href="https://openedge.consulting">openedge.consulting</a>
+      </p>
     </header>
 
     <article class="work feature" style="--hue: #f0a64b">
@@ -126,13 +140,14 @@
           <img src="previews/snell.webp" width="800" height="450" alt="" loading="lazy" decoding="async"></a>
         <h2><a href="snell.html">snell window</a></h2>
         <p class="facts"><span lang="en">30 s loop</span><span lang="it">loop di 30 s</span>
-          <span>24 KB</span></p>
+          <span>28 KB</span></p>
         <p lang="en">Five metres under the sea, looking up: the sky squeezed into Snell's window, and blades of light
-          that the waves focus into the blue. The sea is a real wave spectrum; a panel sets wind, light, sun height
-          and depth.</p>
+          that the waves focus into the blue. Look down and the blades turn thin and sharp and meet in the deep. The
+          sea is a real wave spectrum; a panel sets wind, light, sun height and depth.</p>
         <p lang="it">Cinque metri sott'acqua, lo sguardo in su: il cielo stretto nella finestra di Snell e le lame di
-          luce che le onde concentrano nel blu. Il mare è uno spettro di onde vero; un pannello regola vento, luce,
-          altezza del sole e profondità.</p>
+          luce che le onde concentrano nel blu. Guardando in giù le lame si fanno sottili e nette e si incontrano nel
+          fondo. Il mare è uno spettro di onde vero; un pannello regola vento, luce, altezza del sole e
+          profondità.</p>
       </article>
 
       <article class="work" style="--hue: #ff4f9a">

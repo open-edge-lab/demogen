@@ -15,6 +15,10 @@
 // piccolo player e porta vento e intensità del sole; fermo, vento e luce si scelgono a mano. Altezza del sole e
 // profondità sono sempre a mano.
 //
+// La pagina ha due viste dello stesso mare (in su e in giù), cioè due player con lo stesso blocco dati: start()
+// li riceve tutti (o add() li aggiunge dopo) e scrive le stesse onde e lo stesso controllo in ognuno. Il loop del
+// cielo avanza finché almeno uno è in riproduzione e si vede.
+//
 // Script classico (niente moduli: la pagina si apre anche da file://); in Node si carica con require per i test.
 
 (function (root) {
@@ -97,7 +101,8 @@
   const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
 
   /**
-   * Avvia il mare dal vivo su un elemento <demogen-player> (o su un Player già caricato).
+   * Avvia il mare dal vivo su un elemento <demogen-player> (o su un Player già caricato), o su una lista di
+   * elementi: ricevono tutti gli stessi dati.
    *
    * Il loop del cielo (spec.weather, spec.period secondi) è un piccolo player. In riproduzione porta vento e luce
    * lungo le nuvole registrate: il vento è spec.wind per il fattore del cielo, la luce l'intensità del sole del
@@ -105,7 +110,7 @@
    * comando), play lo fa ripartire da dove era, e vento e luce lo raggiungono in meno di un secondo. setSun e
    * setDepth non toccano il loop.
    * Ritorna { play(), pause(), seek(s), playing, time, period, setWind(m/s), setLight(x), setSun(gradi),
-   * setDepth(m), wind, sea, light, sun, depth, stop() }: la pagina li legge per muovere i cursori.
+   * setDepth(m), wind, sea, light, sun, depth, add(target), stop() }: la pagina li legge per muovere i cursori.
    */
   function start(target, spec, opts = {}) {
     const writer = new Writer(spec);
@@ -119,7 +124,7 @@
     let sun = spec.sun_elevation;
     let depth = spec.depth;
     let glide = 0; // s: dopo play o seek vento e luce raggiungono il loop invece di saltare
-    let player = null;
+    const players = [];
     let last = 0;
     let raf = 0;
     let wavesDirty = true;
@@ -127,8 +132,12 @@
     let uploads = 0;
 
     const upload = () => {
-      if (wavesDirty) player.setData(L.amp, writer.waves(sea));
-      if (ctrlDirty) player.setData(L.ctrl, writer.control(sun, depth, light));
+      const amp = wavesDirty ? writer.waves(sea) : null;
+      const ctrl = ctrlDirty ? writer.control(sun, depth, light) : null;
+      for (const p of players) {
+        if (amp) p.setData(L.amp, amp);
+        if (ctrl) p.setData(L.ctrl, ctrl);
+      }
       wavesDirty = ctrlDirty = false;
       uploads++;
     };
@@ -155,8 +164,8 @@
 
     const tick = (now) => {
       raf = requestAnimationFrame(tick);
-      if (!player) return;
-      if (player.isPlaying && !player.suspended) {
+      if (!players.length) return;
+      if (players.some((p) => p.isPlaying && !p.suspended)) {
         const dt = last ? Math.min((now - last) / 1000, 0.1) : 0;
         last = now;
         if (playing) loopT = (loopT + dt) % period;
@@ -167,20 +176,25 @@
         last = 0;
         if (glide > 0) follow(1); // scena ferma: niente transizione, il valore subito
         seaFollow(Infinity);
-        // in pausa il player non ridisegna: un cambio si vede con un seek sul posto
+        // in pausa il player non ridisegna: un cambio si vede con un seek sul posto (uno sospeso ridisegna da
+        // solo quando torna visibile)
         if (wavesDirty || ctrlDirty) {
           upload();
-          if (!player.isPlaying) player.seek(player.currentTime());
+          for (const p of players) if (!p.isPlaying) p.seek(p.currentTime());
         }
       }
     };
-    // si scrive al primo fotogramma utile: prima di "demogen-ready" il player non ha ancora la texture dei dati
+    // si scrive al primo fotogramma utile: prima di "demogen-ready" il player non ha ancora la texture dei dati.
+    // Un player nuovo riceve tutto (onde e controllo), e con lui gli altri: sono pochi texel
     const attach = (p) => {
-      player = p;
+      if (!players.includes(p)) players.push(p);
       wavesDirty = ctrlDirty = true;
     };
-    if (typeof target.setData === "function") attach(target);
-    else target.addEventListener("demogen-ready", () => attach(target.player));
+    const add = (t) => {
+      if (typeof t.setData === "function") attach(t);
+      else t.addEventListener("demogen-ready", () => attach(t.player));
+    };
+    for (const t of Array.isArray(target) ? target : [target]) add(t);
     raf = requestAnimationFrame(tick);
 
     return {
@@ -246,8 +260,10 @@
         return depth;
       },
       stats() {
-        return { uploads, sea, wind };
+        return { uploads, sea, wind, players: players.length };
       },
+      /** Aggiunge un player (o un elemento <demogen-player>): riceve gli stessi dati degli altri. */
+      add,
       stop() {
         cancelAnimationFrame(raf);
       },

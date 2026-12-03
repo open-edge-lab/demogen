@@ -2,70 +2,61 @@
 //
 // Fisica (onde e cielo da scripts/snell_sea.py: costanti delle onde in snell_layout.glsl, ampiezze, cielo e
 // controllo nel blocco dati, che la pagina dal vivo riscrive):
-// - la superficie è una somma di onde d'acqua profonda (ω² = g k, frequenze intere nel loop: niente giunture);
+// - la superficie è una somma di onde d'acqua profonda (ω² = g k, frequenze intere nel loop: niente giunture),
+//   al rallentatore: scorrono a circa un terzo della velocità vera (time_scale dello script);
 // - guardando in su si vede il cielo solo dentro la finestra di Snell (48,6° dallo zenit): il raggio esce
-//   rifratto (n = 1,333) e Fresnel decide quanto passa; fuori c'è la riflessione totale del blu profondo;
+//   rifratto (n = 1,333); fuori c'è la riflessione totale del blu profondo;
 // - l'acqua assorbe per canale (il rosso muore in pochi metri) e diffonde soprattutto in avanti
 //   (Henyey-Greenstein): le lame di luce si vedono meglio guardando verso il sole;
-// - le lame sono caustiche nel volume: le onde corte fanno da lenti e concentrano il sole in fogli di luce.
-//   In ogni punto la luce vale 1 / |det J| con J = I - d β H (H hessiana della superficie nel punto da cui è
-//   entrato il raggio, d profondità): è massima dove i raggi vicini si incrociano, nei fuochi a qualche metro;
-// - il pulviscolo (neve marina) scende piano, ondeggia col mare lungo e si accende dentro le lame.
+// - le lame sono caustiche nel volume: le onde di un metro o due fanno da lenti e concentrano il sole in fogli
+//   di luce. In ogni punto la luce vale 1 / |det J| con J = I - d β H (H hessiana della superficie nel punto da
+//   cui è entrato il raggio, d profondità): è massima dove i raggi vicini si incrociano;
+// - il pulviscolo (neve marina) scende piano e si schiarisce dentro le lame.
 //
-// Il mouse (uMouse) gira un poco lo sguardo; a riposo (harness, poster) è al centro.
+// Resa: opaca, come una camera che mette a fuoco l'acqua e non la superficie. Onde corte sciolte (SW_DOF),
+// bordo della finestra sfumato, sole senza disco, lame larghe e lente, pulviscolo sfocato, neri sollevati e
+// grana (finalize). Il moto resta lento e senza tremolii su grandi aree: le lame vere, con le lenti di 30-70 cm
+// alla velocità vera, facevano pulsare quasi tutto lo schermo 1,5-2,5 volte al secondo, e il pulviscolo
+// ondeggiava tutto insieme col mare lungo (~0,15 Hz, la banda del mal di mare): davano nausea.
+//
+// Il mouse (uMouse) gira un poco lo sguardo (±4°); a riposo (harness, poster) è al centro.
 //
 // Unità: metri; y in alto, superficie media in y = 0, camera in y = -profondità.
 
-const float SW_PITCH = 0.96;      // rad (55°): lo sguardo sale verso la superficie
+const float SW_PITCH = 0.82;      // rad (47°): lo sguardo sale verso la superficie, il sole sta in alto
 const float SW_FOV = 1.22;        // rad (70°), verticale
-const float SW_SUN_AZ = -0.32;    // rad: il sole un po' di lato rispetto allo sguardo
-const float SW_SUN_R = 0.006;     // rad: disco del sole, un filo più grande del vero (~5 px a 1080p)
-const float SW_SHAFT_LEN = 12.0;  // m: più in là l'acqua ha già spento le lame
-const float SW_TAU = 6.2831853;
-const vec3 SW_EXT = SW_ABSORB + SW_SCATTER;     // estinzione
-const vec3 SW_AMB = vec3(0.4, 0.68, 1.0) * 0.0042; // luce diffusa che scende dal cielo (sorgente nel volume)
-
-// cielo registrato al tempo t (sole, vento), fra due fotogrammi chiave
-vec4 swSky(float t) {
-    float u = t * SW_RATE;
-    int k = int(u);
-    return mix(dataAt(SW_OFF_SKY + k % SW_KEYS), dataAt(SW_OFF_SKY + (k + 1) % SW_KEYS), u - float(k));
-}
+const float SW_SUN_R = 0.045;     // rad: alone del sole, morbido: la camera non mette a fuoco il cielo
+const float SW_SHAFT_LEN = 10.0;  // m: più in là l'acqua ha già spento le lame
+// La superficie è fuori fuoco (la camera mette a fuoco l'acqua a qualche metro): le onde che sotto-tendono meno
+// di SW_DOF rad si sciolgono. È un angolo, non un numero di pixel: l'immagine è la stessa a ogni risoluzione.
+const float SW_DOF = 0.10;
+// Le lenti delle lame sono onde lunghe (lame larghe e lente) che da sole metterebbero il fuoco oltre i 12 m:
+// guadagno artistico sulla loro curvatura, così le lame si formano a qualche metro
+const float SW_LENS = 2.0;
 
 // Pendenza della superficie nel punto s (piano xz): gradiente della somma delle onde. Direzioni, frequenze e
 // fasi sono costanti (SW_K, SW_W nel layout generato); le ampiezze arrivano dal blocco dati, 4 per texel (amp4),
 // già col vento del momento. ipx = pixel per metro di superficie: le onde sotto i ~4 px si spengono invece di
 // sfarfallare.
-vec2 swSlope(vec2 s, float t, float ipx, vec4 amp4[SW_AMP_TEX]) {
+vec2 swSlope(vec2 s, float t, float ipx, float L, vec4 amp4[SW_AMP_TEX]) {
     vec2 grad = vec2(0.0);
     for (int i = 0; i < SW_WAVES; i++) {
         vec4 k = SW_K[i];
-        float amp = amp4[i >> 2][i & 3] * detailFade(SW_W[i].x * ipx);
+        float amp = amp4[i >> 2][i & 3] * min(detailFade(SW_W[i].x * ipx),
+                                              smoothstep(0.5 * SW_DOF, SW_DOF, SW_W[i].x / L));
         grad += amp * cos(dot(k.xy, s) - k.z * t + k.w) * k.xy;
     }
     return grad;
 }
 
-// luce diffusa raccolta lungo un tratto d'acqua che parte a profondità d0 in direzione v (componente vy) per L m:
-// la sorgente cala con la profondità come exp(-kd d), la luce raccolta come exp(-σt s)
-vec3 swAmbient(float d0, float vy, float L) {
-    vec3 kd = SW_ABSORB + 0.2 * SW_SCATTER;
-    vec3 x = SW_EXT - kd * vy;
-    return SW_AMB * exp(-kd * max(d0, 0.0)) * (1.0 - exp(-x * L)) / x;
-}
-
-// cielo visto dall'aria in direzione r (r.y > 0): gradiente, disco del sole e alone
+// cielo visto dall'aria in direzione r (r.y > 0): gradiente e sole. Il sole è un alone morbido, senza disco:
+// un disco nitido, deformato dalle onde, faceva scintille piccole e dure (grafica, non acqua)
 vec3 swSkyAir(vec3 r, vec3 sunA, float sunAmt) {
     vec3 col = mix(SW_SKY_HOR, SW_SKY_ZEN, sqrt(max(r.y, 0.0))) * mix(0.7, 1.0, sunAmt);
     float a2 = 2.0 * max(1.0 - dot(r, sunA), 0.0);   // ≈ angolo² dal sole
-    float disk = 1.0 - smoothstep(SW_SUN_R * SW_SUN_R * 0.6, SW_SUN_R * SW_SUN_R * 1.4, a2);
-    float glow = 0.25 * exp(-sqrt(a2) * 45.0) + 0.03 * exp(-sqrt(a2) * 8.0);
-    return col * 0.45 + SW_SUN * sunAmt * (30.0 * disk + 4.0 * glow);
-}
-
-float swPhase(float c, float g) {
-    float d = 1.0 + g * g - 2.0 * g * c;
-    return (1.0 - g * g) / (12.566371 * d * sqrt(d));
+    float a = sqrt(a2);
+    float glow = 1.2 * exp(-0.5 * a2 / (SW_SUN_R * SW_SUN_R)) + 0.30 * exp(-a * 10.0) + 0.06 * exp(-a * 4.0);
+    return col * 0.45 + SW_SUN * sunAmt * glow;
 }
 
 // Caustica in un punto p dell'acqua: la stessa delle lame (1 / |det J| dall'hessiana delle lenti nel punto di
@@ -81,51 +72,38 @@ float swCaustic(vec3 p, float t, vec3 ldir, vec4 amp4[SW_AMP_TEX], float wsh) {
         float a = amp4[c >> 2][c & 3] * exp(-cb * dot(k.xy, k.xy)) * sin(dot(k.xy, s) - k.z * t + k.w);
         hs -= a * vec3(k.x * k.x, k.y * k.y, k.x * k.y);
     }
-    vec3 j = d * SW_BETA * hs;
+    vec3 j = d * (SW_BETA * SW_LENS) * hs;
     float det = (1.0 - j.x) * (1.0 - j.y) - j.z * j.z;
-    float eps = 0.035 + 0.012 * d;
+    float eps = 0.10 + 0.03 * d;
     float cc = inversesqrt(det * det + eps * eps);
     return cc * mix(1.0, sqrt(cc), wsh);
 }
 
-// Pulviscolo (neve marina): tre strati di particelle a distanza fissa dalla camera, al più una per cella su un
-// piano perpendicolare allo sguardo a riposo (base B0). Gli strati scendono piano, due celle nel loop (niente
-// giunture), e ondeggiano tutti insieme col mare lungo: il moto orbitale delle onde lunghe, che cala con la
-// profondità come exp(-k d), sposta di qualche centimetro tutta l'acqua. Lo strato vicino è fuori fuoco (più
-// largo e tenue). Una particella brilla quando passa in una lama: la sua luce è la caustica nel suo centro,
-// calcolata solo per i pixel vicini a una particella (pochi: costa quasi niente).
-const vec3 SW_DUST_R = vec3(0.7, 1.8, 4.0);          // m: distanza degli strati
-const vec3 SW_DUST_CELL = vec3(0.10, 0.16, 0.30);    // m: lato della cella
-const vec3 SW_DUST_SIG = vec3(0.0060, 0.0011, 0.0010); // rad: raggio della macchia (il primo strato è sfocato)
-const vec3 SW_DUST_GAIN = vec3(0.35, 1.0, 1.4);
+// Pulviscolo (neve marina): due strati di particelle a distanza fissa dalla camera, al più una per cella su un
+// piano perpendicolare allo sguardo a riposo (base B0), entrambi fuori fuoco: macchie morbide, niente puntini.
+// Scendono piano, una cella nel loop (niente giunture), e ognuna oscilla appena nella sua cella. Niente
+// ondeggiare tutti insieme col mare lungo: un moto comune di tutto il campo visivo a ~0,15 Hz è proprio quello
+// che dà il mal di mare. Una particella si schiarisce quando passa in una lama: la sua luce è la caustica nel
+// suo centro, calcolata solo per i pixel vicini a una particella (pochi: costa quasi niente).
+const vec2 SW_DUST_R = vec2(0.7, 1.8);         // m: distanza degli strati
+const vec2 SW_DUST_CELL = vec2(0.12, 0.20);    // m: lato della cella
+const vec2 SW_DUST_SIG = vec2(0.0090, 0.0042); // rad: raggio della macchia (fuori fuoco)
+const vec2 SW_DUST_GAIN = vec2(0.40, 0.50);
 
 vec3 swDust(vec3 ro, vec3 rd, mat3 B0, float t, float pxr, vec3 ldir, vec4 amp4[SW_AMP_TEX], float wsh,
             vec3 sunL, vec3 ambL) {
-    // moto orbitale delle due onde lunghe alla profondità della camera, sul piano degli strati
-    vec3 sway = vec3(0.0);
-    for (int n = 0; n < 2; n++) {
-        int i = n == 0 ? SW_SWELL_A : SW_SWELL_B;
-        vec4 k = SW_K[i];
-        float kl = length(k.xy);
-        float th = dot(k.xy, ro.xz) - k.z * t + k.w;
-        float a = amp4[i >> 2][i & 3] * exp(-kl * -ro.y);
-        sway += a * (cos(th) * vec3(k.x / kl, 0.0, k.y / kl) + sin(th) * vec3(0.0, 1.0, 0.0));
-    }
-    vec2 sw2 = vec2(dot(sway, B0[0]), dot(sway, B0[1]));
     vec3 v = transpose(B0) * rd;                      // il raggio nella base B0 (x destra, y su, z avanti)
     vec3 acc = vec3(0.0);
-    for (int l = 0; l < 3; l++) {
+    for (int l = 0; l < 2; l++) {
         float r = SW_DUST_R[l], cell = SW_DUST_CELL[l];
         if (v.z < 0.2) break;
-        vec2 drift = sw2 - vec2(0.0, 2.0 * cell * t / SW_PERIOD);
+        vec2 drift = vec2(0.0, -cell * t / SW_PERIOD);
         vec2 g = (v.xy * (r / v.z) - drift) / cell;   // in celle
         vec2 id = floor(g);
-        float fl = float(l) * 19.0;
-        float h0 = hash21(id + fl);
-        if (h0 < 0.5) continue;                       // metà delle celle è vuota
-        vec2 o = fract(h0 * vec2(97.13, 251.71));     // posizione e frequenze dallo stesso hash
-        // ogni particella oscilla un poco nella sua cella (frequenze intere nel loop)
-        vec2 c = id + 0.25 + 0.5 * o + 0.06 * sin(SW_TAU * t / SW_PERIOD * (1.0 + floor(3.0 * o.yx)) + SW_TAU * o);
+        float h0 = hash21(id + float(l) * 19.0);
+        if (h0 < 0.82) continue;                      // quasi tutte le celle sono vuote
+        vec2 o = fract(h0 * vec2(97.13, 251.71));     // posizione e fase dallo stesso hash
+        vec2 c = id + 0.3 + 0.4 * o + 0.04 * sin(SW_TAU * t / SW_PERIOD + SW_TAU * o);
         // macchia gaussiana di almeno 0,8 px; se la particella è più piccola la sua luce si spalma sulla macchia
         // (energia costante): a bassa risoluzione il pulviscolo si spegne invece di sfarfallare
         float s0 = SW_DUST_SIG[l] * pxr, sig = max(s0, 0.8);   // px
@@ -153,13 +131,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float depth = ctl.y;
 
     // sole: direzione verso il sole in aria e direzione della luce rifratta in acqua (verso il basso)
-    float el = radians(ctl.x);
-    vec3 sunA = vec3(sin(SW_SUN_AZ) * cos(el), sin(el), -cos(SW_SUN_AZ) * cos(el));
-    vec3 ldir = refract(-sunA, vec3(0.0, 1.0, 0.0), 1.0 / SW_N);
-    float tIn = 1.0 - (0.02 + 0.98 * pow(1.0 - sunA.y, 5.0));  // Fresnel all'ingresso
+    vec3 sunA, ldir;
+    float tIn = swSun(radians(ctl.x), sunA, ldir);  // Fresnel all'ingresso
 
-    // camera: lo sguardo segue un po' il mouse (±8°); a riposo, o col mouse fuori, torna al centro
-    vec2 look = (uMouse.xy / iResolution.xy - 0.5) * (0.28 * uMouse.z);
+    // camera: lo sguardo segue un po' il mouse (±4°); a riposo, o col mouse fuori, torna al centro
+    vec2 look = (uMouse.xy / iResolution.xy - 0.5) * (SW_LOOK * uMouse.z);
     float yaw = look.x, pitch = SW_PITCH + look.y;
     vec3 ro = vec3(0.0, -depth, 0.0);
     vec3 fw = vec3(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch));
@@ -170,27 +146,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float L = min(depth / vy, 80.0);
     vec2 s = ro.xz + rd.xz * L;
     float fp = max(length(fwidth(s)), 1e-4);
-    // ampiezze col vento del momento: solo le onde corte (risposta SW_W.y) seguono il cielo registrato
     vec4 amp4[SW_AMP_TEX];
-    for (int i = 0; i < SW_AMP_TEX; i++) {
-        amp4[i] = dataAt(SW_OFF_AMP + i) * (1.0 + vec4(SW_W[4 * i].y, SW_W[4 * i + 1].y, SW_W[4 * i + 2].y,
-                                                         SW_W[4 * i + 3].y) * (w - 1.0));
-    }
-    vec2 grad = swSlope(s, t, 1.0 / fp, amp4);
+    swAmps(w, amp4);  // col vento del momento
+    vec2 grad = swSlope(s, t, 1.0 / fp, L, amp4);
     vec3 nrm = normalize(vec3(-grad.x, 1.0, -grad.y));
 
-    // finestra di Snell: il raggio esce in aria, oppure (oltre l'angolo limite) torna giù riflesso
-    vec3 surf;
+    // finestra di Snell: il raggio esce in aria, oppure (oltre l'angolo limite) torna giù riflesso. k2 è il
+    // coseno² dell'angolo di uscita: negativo oltre l'angolo limite. Il passaggio fra cielo e riflessione è
+    // sfumato su un tratto largo di k2 (più largo del Fresnel vero): il bordo della finestra e le chiazze delle
+    // onde restano macchie morbide, come fuori fuoco
     vec3 down = reflect(rd, -nrm);
     vec3 deep = swAmbient(0.0, min(down.y, -0.05), 60.0);
-    vec3 ra = refract(rd, -nrm, SW_N);
-    if (dot(ra, ra) < 1e-6) {
-        surf = deep;
-    } else {
-        float c = max(dot(ra, nrm), 0.0);
-        float R = 0.02 + 0.98 * pow(1.0 - c, 5.0);
-        surf = swSkyAir(ra, sunA, sunAmt) * (1.0 - R) + deep * R;
-    }
+    float ci = dot(rd, nrm);
+    float k2 = 1.0 - SW_N * SW_N * (1.0 - ci * ci);
+    vec3 ra = normalize(SW_N * rd + (sqrt(max(k2, 0.0)) - SW_N * ci) * nrm);   // refract(rd, -nrm, SW_N)
+    vec3 surf = mix(deep, swSkyAir(ra, sunA, sunAmt), smoothstep(-0.15, 0.40, k2));
     vec3 col = surf * exp(-SW_EXT * L);
     if (rd.y < 0.03) col = vec3(0.0);
     col += swAmbient(depth, rd.y, min(L, 80.0));
@@ -207,11 +177,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     // contrasto delle lame (C^1,5) solo oltre ~18° dal sole: lì tagliano il blu. Verso il sole lo sguardo corre
     // dentro le lame e un fuoco che passa accende un'area grande e chiara: con C^1,5 diventava un lampo (gate)
     float wsh = 1.0 - smoothstep(0.80, 0.95, cth);
-    int steps = qSteps(int(mix(6.0, 14.0, smoothstep(0.08, 0.5, ph))));
+    int steps = qSteps(int(mix(10.0, 24.0, smoothstep(0.08, 0.5, ph))));
     float len = min(L, SW_SHAFT_LEN);
     float ds = len / float(steps);
     // partenza sfalsata, fissa nel tempo: rumore a gradiente intrecciato, che a parità di campioni lascia
-    // molta meno grana di un hash (i vicini di ogni pixel coprono tutto il passo)
+    // molta meno grana di un hash (i vicini di ogni pixel coprono tutto il passo). Ci vogliono passi più corti
+    // della larghezza delle lame (fino a 24 su 10 m): con meno campioni il rumore resta come una trama a righine
+    // diagonali, senza sfalsamento le lame si spezzano in strati di macchie
     float sd0 = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715)))) * ds;
     vec2 tl = ldir.xz / ldir.y;                     // risalita lungo il sole: s = p.xz + tl · d
     vec2 A = ro.xz + tl * depth + (rd.xz - tl * rd.y) * sd0;
@@ -243,7 +215,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec3 f = exp(-SW_EXT * (dd / -ldir.y + ds));
     float d = d0;
     vec3 acc = vec3(0.0);
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < 24; i++) {
         if (i >= steps) break;
         vec4 hA = qA * sA, hB = qB * sB;
         vec3 hs = -vec3(dot(hA, xxA) + dot(hB, xxB), dot(hA, zzA) + dot(hB, zzB), dot(hA, xzA) + dot(hB, xzB));
@@ -256,9 +228,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         rA *= mA;
         qB *= rB;
         rB *= mB;
-        vec3 j = max(d, 0.0) * SW_BETA * hs;
+        vec3 j = max(d, 0.0) * (SW_BETA * SW_LENS) * hs;
         float det = (1.0 - j.x) * (1.0 - j.y) - j.z * j.z;
-        float eps = 0.035 + 0.012 * d;             // il disco del sole sfuoca appena i fuochi
+        float eps = 0.10 + 0.03 * d;             // il disco del sole sfuoca appena i fuochi
         // C^1,5 invece di C: le lame staccano di più dal blu fra l'una e l'altra (scelta di resa, non fisica)
         float cc = inversesqrt(det * det + eps * eps);
         acc += e * (cc * mix(1.0, sqrt(cc), wsh));

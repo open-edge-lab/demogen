@@ -7,15 +7,20 @@ vero. Modello (unità SI, y in alto, superficie media in y = 0):
   h = Σ aᵢ sin(k⃗ᵢ·x - ωᵢ t + φᵢ), con la relazione di dispersione ω² = g k. Ogni frequenza è un multiplo intero
   di 2π / T (T = durata del loop): dopo T ogni onda ha fatto un numero intero di oscillazioni, quindi il loop si
   chiude esatto senza giunture.
+- **Rallentatore**: le onde scorrono a `time_scale` (≈ 1/3) della velocità vera. La forma resta quella fisica
+  (k = ω² / g con la ω vera); è la frequenza al rallentatore, s ω, a essere un multiplo intero di 2π / T. A
+  velocità vera le lame tremavano su quasi tutto lo schermo fra 1 e 3 Hz, e davano nausea.
 - **Mare di vento**: spettro di Donelan, Hamilton e Hui (1985) per un mare limitato dal fetch (vento di qualche
   m/s su un paio di km, un mare di costa): picco a ω_p = Ω_c g / U con Ω_c = U / c_p = 11,6 (g F / U²)^-0,23,
   coda in ω⁻⁴. Distribuzione direzionale cos^2s(θ/2) di Mitsuyasu: stretta al picco, quasi isotropa per le onde
   corte. Lo spettro si divide in bande di frequenza a passo logaritmico; ogni banda è un'onda con l'energia
   della banda (a = √(2 S Δω)), direzione estratta dalla distribuzione e fase casuale (seed).
 - **Onda lunga**: due componenti di mare lungo (swell) da lontano, che fanno respirare la finestra di Snell.
-- **Caustiche**: le onde corte fanno da lenti. Un'onda di curvatura k²a concentra la luce a una profondità
-  focale f = 1 / (β k² a), con β = 1 - 1/n (deviazione del raggio rifratto per unità di pendenza). Lo shader
-  calcola le lame di luce dall'hessiana delle `caustic` onde più curve (le prime nel blocco dati).
+- **Caustiche**: le onde fanno da lenti. Un'onda di curvatura k²a concentra la luce a una profondità focale
+  f = 1 / (β k² a), con β = 1 - 1/n (deviazione del raggio rifratto per unità di pendenza). Lo shader calcola
+  le lame di luce dall'hessiana delle `caustic` onde più curve fra quelle lunghe `lens_band` (le prime nel
+  blocco dati): onde di un metro o due, quindi poche lame larghe e lente. Il loro fuoco vero cade oltre i 10 m;
+  lo shader ne moltiplica la curvatura per SW_LENS (scelta di resa) e le lame si formano a qualche metro.
 - **Cielo**: nuvole di passaggio come in komorebi (`make_weather` di `scripts/komorebi_sim.py`): ogni ~5 s il
   sole pieno, un velo o una nuvola ne cambiano l'intensità, e il vento le segue. Il vento cambia solo le onde
   corte (sotto il metro rispondono in pochi secondi, le lunghe no): ampiezza = base + pendenza × (vento - 1),
@@ -62,8 +67,12 @@ class SeaConfig:
     fetch: float = 2000.0  # m: il vento soffia sull'acqua da un paio di km (mare di costa)
     wind_heading: float = 20.0  # gradi: da dove arrivano le onde, rispetto alla direzione di vista
     waves: int = 26  # onde del mare di vento (bande di frequenza)
-    caustic: int = 8  # le lenti delle lame di luce: le più curve con il fuoco in focal_band
-    focal_band: tuple[float, float] = (2.0, 12.0)  # m: fuochi delle lame lunghe (le onde più corte sfocano)
+    # il mare al rallentatore: le onde scorrono a questa frazione della velocità vera (forma e lunghezze restano
+    # quelle fisiche). A velocità vera le lenti delle lame oscillano 1,5-2,5 volte al secondo e tutto il campo
+    # visivo tremola fra 1 e 3 Hz: dà fastidio, anche nausea
+    time_scale: float = 0.35
+    caustic: int = 8  # le lenti delle lame di luce: le più curve con la lunghezza d'onda in lens_band
+    lens_band: tuple[float, float] = (0.7, 3.5)  # m: onde lunghe, quindi poche lame larghe e lente
     lambda_min: float = 0.12  # m: l'onda più corta (sotto i ~2 cm conta la tensione superficiale)
     peak_low: float = 0.6  # la banda più bassa parte da questa frazione della frequenza di picco
     swell_hs: float = 0.45  # m, altezza significativa del mare lungo
@@ -126,8 +135,8 @@ def sample_direction(rng: np.random.Generator, s: float) -> float:
 
 @dataclass
 class Waves:
-    m: np.ndarray  # (N,) frequenze intere: ω = 2π m / T
-    omega: np.ndarray
+    m: np.ndarray  # (N,) frequenze intere nel loop: l'onda scorre con 2π m / T, al rallentatore
+    omega: np.ndarray  # pulsazione fisica (2π m / T / time_scale): spettro e numero d'onda
     k: np.ndarray  # numero d'onda, ω² / g
     heading: np.ndarray  # rad, direzione di propagazione
     phase: np.ndarray
@@ -142,6 +151,14 @@ class Waves:
 
 def omega_of(m: np.ndarray | float, period: float) -> np.ndarray:
     return 2.0 * math.pi * np.asarray(m, dtype=float) / period
+
+
+def unique_round(x: np.ndarray, start: int = 1) -> np.ndarray:
+    """Interi vicini ai valori (crescenti) e tutti diversi: se due cadono sullo stesso, il secondo sale di uno."""
+    out: list[int] = []
+    for v in x:
+        out.append(max(int(round(float(v))), out[-1] + 1 if out else start))
+    return np.array(out)
 
 
 def respond_of(lam: np.ndarray, short: tuple[float, float]) -> np.ndarray:
@@ -166,19 +183,22 @@ def amp_at(omega: np.ndarray, d_omega: np.ndarray, amp: np.ndarray, respond: np.
 
 
 def make_waves(cfg: SeaConfig, rng: np.random.Generator, wind_samples: np.ndarray) -> Waves:
-    """Onde del mare di vento (bande a passo logaritmico) più il mare lungo, ordinate: prima le `caustic` più
-    curve, poi le altre per energia."""
-    T = cfg.period
+    """Onde del mare di vento (bande a passo logaritmico) più il mare lungo, ordinate: prima le `caustic` lenti,
+    poi le altre per energia. Al rallentatore (time_scale s) un'onda di pulsazione fisica ω scorre con s ω: è
+    questa a essere un multiplo intero di 2π / T (il loop si chiude), la fisica (k = ω² / g, spettro) usa ω."""
+    T, sc = cfg.period, cfg.time_scale
     par = dhh_params(cfg.wind, cfg.fetch)
     m_peak = par["wp"] * T / (2.0 * math.pi)
     m_hi = math.sqrt(2.0 * math.pi * G / cfg.lambda_min) * T / (2.0 * math.pi)
-    m_lo = max(2.0, cfg.peak_low * m_peak)
-    edges = np.geomspace(m_lo, m_hi, cfg.waves + 1)
-    m = np.round(np.sqrt(edges[:-1] * edges[1:])).astype(int)
-    if len(set(m.tolist())) != len(m):
-        raise ValueError("wind-sea bands collapse onto the same integer frequency: fewer waves or a longer loop")
-    omega = omega_of(m, T)
-    d_omega = omega_of(np.diff(edges), T)
+    m_lo = max(2.0 / sc, cfg.peak_low * m_peak)
+    edges = np.geomspace(m_lo, m_hi, cfg.waves + 1)  # in frequenza fisica
+    m = unique_round(sc * np.sqrt(edges[:-1] * edges[1:]), start=4)
+    omega = omega_of(m, T) / sc
+    # ogni onda porta l'energia della banda attorno alla sua frequenza vera (punti medi in log fra onde vicine):
+    # gli interi spostano un poco le frequenze basse, le bande li seguono
+    mid = np.sqrt(omega[:-1] * omega[1:])
+    band = np.concatenate([[omega[0] ** 2 / mid[0]], mid, [omega[-1] ** 2 / mid[-1]]])
+    d_omega = np.diff(band)
     heading = np.array([math.radians(cfg.wind_heading) + sample_direction(rng, spreading_s(w, par["wp"], par["oc"]))
                         for w in omega])
     phase = rng.uniform(0.0, 2.0 * math.pi, len(m))
@@ -192,8 +212,10 @@ def make_waves(cfg: SeaConfig, rng: np.random.Generator, wind_samples: np.ndarra
     slope = (dw[:, None] * (a_w - amp[None, :])).sum(0) / max(float((dw**2).sum()), 1e-12)
 
     # mare lungo: Hs = 2√2 · ampiezza totale, energia 60/40 fra le due componenti
-    sm = np.array([round(T / p) for p in cfg.swell_periods])
-    s_omega = omega_of(sm, T)
+    sm = unique_round(np.sort(T * sc / np.asarray(cfg.swell_periods)))[::-1]
+    if set(sm.tolist()) & set(m.tolist()):
+        raise ValueError("the swell shares a frequency with the wind sea: change swell_periods")
+    s_omega = omega_of(sm, T) / sc
     a_tot = cfg.swell_hs / (2.0 * math.sqrt(2.0))
     s_amp = a_tot * np.sqrt(np.array([0.6, 0.4]))
     s_head = math.radians(cfg.swell_heading) + np.radians([-4.0, 5.0])
@@ -206,10 +228,11 @@ def make_waves(cfg: SeaConfig, rng: np.random.Generator, wind_samples: np.ndarra
     curv = all_k**2 * all_amp
     focal = 1.0 / (BETA * curv)
     swell = np.concatenate([np.zeros(len(m), bool), np.ones(2, bool)])
-    lo, hi = cfg.focal_band
-    order_c = [int(i) for i in np.argsort(-curv) if not swell[i] and lo <= focal[i] <= hi][: cfg.caustic]
+    lo, hi = cfg.lens_band
+    lam = 2.0 * math.pi / all_k
+    order_c = [int(i) for i in np.argsort(-curv) if not swell[i] and lo <= lam[i] <= hi][: cfg.caustic]
     if len(order_c) < cfg.caustic:
-        raise ValueError(f"only {len(order_c)} waves focus between {lo} and {hi} m: widen the band or add waves")
+        raise ValueError(f"only {len(order_c)} waves between {lo} and {hi} m long: widen lens_band or add waves")
     rest = [int(i) for i in np.argsort(-(all_amp**2)) if i not in order_c]
     order = np.array(order_c + rest)
     return Waves(
@@ -314,14 +337,13 @@ def bake(cfg: SeaConfig, wv: Waves, sky) -> Bake:
     kx, kz = wv.k * np.cos(wv.heading), wv.k * np.sin(wv.heading)
     gain = np.where(wv.amp > 0, wv.slope / wv.amp, 0.0)
     consts = {
-        "SW_K": ("vec4", np.stack([kx, kz, wv.omega, wv.phase], 1)),
+        "SW_K": ("vec4", np.stack([kx, kz, omega_of(wv.m, cfg.period), wv.phase], 1)),
         "SW_W": ("vec2", np.stack([2.0 * math.pi / wv.k, gain], 1)),
     }
     defines = {
         "SW_PERIOD": f"{cfg.period:.1f}", "SW_RATE": f"{cfg.key_rate:.1f}", "SW_KEYS": keys,
         "SW_WAVES": n, "SW_CAUSTIC": wv.caustic, "SW_OFF_AMP": off_amp, "SW_AMP_TEX": n // 4,
         "SW_OFF_SKY": off_sky, "SW_CTRL": ctrl, "SW_BLUR": glsl_float(BETA * blur_slope(wv)),
-        "SW_SWELL_A": int(np.flatnonzero(wv.swell)[0]), "SW_SWELL_B": int(np.flatnonzero(wv.swell)[1]),
     }
     raw = encode_texels(tex, "f32")
     stats = {
@@ -354,7 +376,8 @@ def layout_glsl(cfg: SeaConfig, out: Bake) -> str:
         " dataAt().",
     ]
     lines += [f"#define {k} {v}" for k, v in out.defines.items()]
-    lines.append("// onde: SW_K = (kx, kz, ω, fase), SW_W = (lunghezza d'onda, risposta relativa al vento)")
+    lines.append(f"// onde: SW_K = (kx, kz, ω al rallentatore ×{cfg.time_scale:g}, fase), SW_W = (lunghezza d'onda, "
+                 "risposta relativa al vento)")
     for name, (typ, arr) in out.consts.items():
         items = [f"{typ}({', '.join(glsl_float(x) for x in row)})" for row in arr]
         lines.append(f"const {typ} {name}[SW_WAVES] = {typ}[SW_WAVES](")

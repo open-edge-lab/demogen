@@ -1,0 +1,14 @@
+{
+  "name": "snell_deep",
+  "bpm": 120,
+  "beats_per_bar": 4,
+  "loop": true,
+  "common": "snell_common.glsl",
+  "data": { "src": "snell.data.bin", "format": "f32" },
+  "render": { "profile": "modern" },
+  "post": { "bloom": { "threshold": 0.85, "intensity": 0.2 } },
+  "quality": { "target_fps": 60, "min_scale": 0.5 },
+  "scenes": [
+    { "id": "deep", "src": "shaders/snell_deep.glsl", "start_bar": 0, "bars": 15, "transition_in": "cut", "transition_bars": 0 }
+  ]
+}

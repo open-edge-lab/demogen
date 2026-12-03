@@ -9,7 +9,9 @@ del sole, profondità, luce, cielo registrato spento). Qui si controlla che:
   seguono le nuvole registrate, in pausa si fermano, a mano si cambiano (e il loop si ferma), play lo riprende;
   sole e profondità non toccano il loop; le onde corte raggiungono il vento in circa un secondo;
 - quello che la pagina scrive all'avvio disegni lo stesso fotogramma del poster (t = 0 del loop), e luce,
-  altezza del sole e profondità cambino l'immagine come dicono.
+  altezza del sole e profondità cambino l'immagine come dicono;
+- le due viste della pagina (in su e in giù) portino i payload di oggi con lo stesso mare, e lo script scriva gli
+  stessi dati in tutti i player, anche in quello che arriva dopo.
 """
 
 from __future__ import annotations
@@ -90,6 +92,60 @@ def test_file_dal_vivo_coerenti() -> None:
     assert '<script src="snell-live.js"></script>' in html and "SnellLive.start(" in html
     for needle in ('id="sw-play"', 'id="sw-loop"', 'id="sw-wind"', 'id="sw-light"', 'id="sw-sun"', 'id="sw-depth"'):
         assert needle in html
+
+
+def test_due_viste_con_i_payload_di_oggi() -> None:
+    """In su il player della pagina, in giù quello nel <template>: payload uguali a un bundle fresco delle due
+    timeline, con lo stesso blocco dati (lo stesso mare), e l'interruttore nel pannello."""
+    html = (WEB / "snell.html").read_text(encoding="utf-8")
+    up = re.search(r'<demogen-player id="sea"[^>]*>\s*<script type="application/json">(.*?)</script>', html, flags=re.S)
+    down = re.search(r'<template id="sw-down-tpl">\s*<demogen-player id="sea-down"[^>]*>\s*'
+                     r'<script type="application/json">(.*?)</script>', html, flags=re.S)
+    assert up and down, "the page should hold the view looking up and, in a <template>, the one looking down"
+    for m, name in ((up, "snell"), (down, "snell_deep")):
+        spec = json.loads((EXAMPLES / f"{name}.timeline.json").read_text(encoding="utf-8"))
+        stale = f"inline payload of {name} out of date: regenerate it (examples/web/README.md)"
+        assert json.loads(m[1]) == build_payload(spec, EXAMPLES, do_minify=True), stale
+    assert json.loads(up[1])["data"] == json.loads(down[1])["data"], "the two views must show the same sea"
+    assert 'id="sw-view"' in html and 'data-view="up"' in html and 'data-view="down"' in html
+    assert "live.add(" in html
+
+
+@needs_node
+def test_stessi_dati_a_tutti_i_player() -> None:
+    """start() con due player finti e add() di un terzo più tardi: tutti ricevono onde e controllo uguali; il loop
+    avanza finché uno è in riproduzione e si vede, e si ferma quando sono tutti sospesi."""
+    out = _node("""
+let cb = null;
+globalThis.requestAnimationFrame = (f) => { cb = f; return 1; };
+globalThis.cancelAnimationFrame = () => {};
+const fake = (playing, suspended) => ({ isPlaying: playing, suspended, amp: null, ctrl: null, seeks: 0,
+  currentTime: () => 3, seek() { this.seeks++; },
+  setData(o, v) {
+    if (o === spec.layout.ctrl) this.ctrl = Array.from(v);
+    else if (o === spec.layout.amp) this.amp = Array.from(v);
+  } });
+const a = fake(true, false), b = fake(true, true);
+const live = start([a, b], spec);
+let now = 0;
+const run = (s) => { for (let i = 0; i < Math.round(s * 60); i++) { now += 1000 / 60; cb(now); } };
+const r = {};
+run(1); r.t1 = live.time;
+live.setWind(8); live.setSun(40); run(2);
+const c = fake(true, true);
+live.add(c); run(0.05);
+r.same = JSON.stringify([a.amp, a.ctrl]) === JSON.stringify([b.amp, b.ctrl]) &&
+         JSON.stringify([a.amp, a.ctrl]) === JSON.stringify([c.amp, c.ctrl]);
+r.ctrl = c.ctrl; r.players = live.stats().players;
+live.play(); a.suspended = true; const t0 = live.time; run(1); r.allHidden = live.time - t0;
+b.suspended = false; run(1); r.oneShown = live.time - t0;
+console.log(JSON.stringify(r));
+""")
+    assert abs(out["t1"] - 1.0) < 0.03, "the loop does not play with one player visible"
+    assert out["same"] and out["players"] == 3, "every player must get the same waves and control"
+    assert out["ctrl"][:2] == pytest.approx([40, _spec()["depth"]]), "a player added later misses the control texel"
+    assert out["allHidden"] == 0, "the sky loop moves while no view is on screen"
+    assert abs(out["oneShown"] - 1.0) < 0.03, "the sky loop does not resume with the other view"
 
 
 @needs_node

@@ -61,9 +61,12 @@ def test_stesso_seed_stesse_onde_seed_diverso_onde_diverse(sea, base) -> None:
 
 
 def test_onde_di_acqua_profonda_con_loop_chiuso(sea, base) -> None:
-    """ω = 2π m / T con m intero e k = ω² / g: dopo T ogni onda torna dov'era."""
+    """Al rallentatore s ogni onda scorre con s ω = 2π m / T, m intero, e k = ω² / g con la ω vera: dopo T ogni
+    onda torna dov'era."""
     cfg, wv, _ = base
-    assert np.array_equal(wv.omega, 2.0 * math.pi * wv.m / cfg.period)
+    assert 0.0 < cfg.time_scale < 1.0
+    w_loop = cfg.time_scale * wv.omega
+    assert np.allclose(w_loop, 2.0 * math.pi * wv.m / cfg.period, rtol=1e-12)
     assert np.allclose(wv.k, wv.omega**2 / sea.G, rtol=1e-12)
     assert len(set(wv.m.tolist())) == len(wv.m), "two waves on the same frequency"
     # la superficie all'istante T è quella all'istante 0 (a meno dell'arrotondamento)
@@ -71,7 +74,7 @@ def test_onde_di_acqua_profonda_con_loop_chiuso(sea, base) -> None:
     kx, kz = wv.k * np.cos(wv.heading), wv.k * np.sin(wv.heading)
 
     def h(t: float) -> float:
-        return float((wv.amp * np.sin(kx * x[0] + kz * x[1] - wv.omega * t + wv.phase)).sum())
+        return float((wv.amp * np.sin(kx * x[0] + kz * x[1] - w_loop * t + wv.phase)).sum())
 
     assert abs(h(cfg.period) - h(0.0)) < 1e-9
     assert abs(h(0.01) - h(0.0)) > 1e-5, "the surface does not move"
@@ -96,16 +99,18 @@ def test_spettro_di_un_mare_di_costa(sea, base) -> None:
 
 
 def test_lenti_delle_lame(sea, base) -> None:
-    """Le prime `caustic` onde sono le più curve fra quelle con il fuoco nella fascia chiesta, e nessuna è mare
-    lungo; il fuoco è 1 / (β k² a)."""
+    """Le prime `caustic` onde sono le più curve fra quelle lunghe quanto chiesto (lame larghe e lente), e
+    nessuna è mare lungo; il fuoco è 1 / (β k² a)."""
     cfg, wv, out = base
     c = wv.caustic
-    lo, hi = cfg.focal_band
-    assert np.all((wv.focal[:c] >= lo) & (wv.focal[:c] <= hi)) and not wv.swell[:c].any()
+    lo, hi = cfg.lens_band
+    lam = 2.0 * math.pi / wv.k
+    assert np.all((lam[:c] >= lo) & (lam[:c] <= hi)) and not wv.swell[:c].any()
     assert np.allclose(wv.focal, 1.0 / (sea.BETA * wv.k**2 * wv.amp))
     curv = wv.k**2 * wv.amp
-    eligible = (wv.focal >= lo) & (wv.focal <= hi) & ~wv.swell
-    assert curv[:c].min() >= curv[c:][eligible[c:]].max(), "a more curved lens was left out"
+    eligible = (lam >= lo) & (lam <= hi) & ~wv.swell
+    left = curv[c:][eligible[c:]]
+    assert left.size == 0 or curv[:c].min() >= left.max(), "a more curved lens was left out"
     assert int(out.defines["SW_CAUSTIC"]) == c
 
 
@@ -145,11 +150,11 @@ def test_blocco_layout_e_dati_dal_vivo_descrivono_le_stesse_onde(sea, base) -> N
     assert int(d["SW_CTRL"]) == len(out.texels) - 1
     assert out.texels[: n // 4].ravel().tolist() == pytest.approx(wv.amp.tolist())
     assert out.texels[-1].tolist() == [cfg.sun_elevation, cfg.depth, 1.0, 1.0], "control: recorded sky on"
-    assert wv.swell[int(d["SW_SWELL_A"])] and wv.swell[int(d["SW_SWELL_B"])]
     text = sea.layout_glsl(cfg, out)
     k, w = _consts(text, "SW_K"), _consts(text, "SW_W")
     assert k.shape == (n, 4) and w.shape == (n, 2)
-    assert np.allclose(np.hypot(k[:, 0], k[:, 1]), wv.k, rtol=1e-6) and np.allclose(k[:, 2], wv.omega, rtol=1e-6)
+    assert np.allclose(np.hypot(k[:, 0], k[:, 1]), wv.k, rtol=1e-6)
+    assert np.allclose(k[:, 2], cfg.time_scale * wv.omega, rtol=1e-6), "the shader scrolls the waves in slow motion"
     assert np.allclose(w[:, 0], 2.0 * math.pi / wv.k, rtol=1e-6)
     live = out.live
     assert live["layout"] == {"amp": 0, "sky": n // 4, "ctrl": len(out.texels) - 1, "waves": n}

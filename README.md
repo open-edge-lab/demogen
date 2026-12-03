@@ -190,9 +190,14 @@ window (48.6° from straight up), outside it the surface mirrors the deep blue, 
 blades of light that cut the water, with marine snow that lights up as it drifts through them.
 `scripts/snell_sea.py` picks 28 deep-water waves from the spectrum of a coastal wind sea (Donelan, Hamilton and
 Hui, every wave a whole number of times in the 30 s loop) and the same passing clouds as komorebi; the shader
-draws refraction, absorption and the caustic blades from them. On the page (`examples/web/snell-live.js`) the
+draws refraction, absorption and the caustic blades from them. The waves move at about a third of their true
+speed and the camera focuses on the water, not on the surface: at full speed the blades flickered over most of
+the screen two or three times a second, which can make people seasick. On the page (`examples/web/snell-live.js`) the
 wind slider changes the short waves through the same spectrum, and light, sun height and depth go straight to
-the shader; the pointer turns the view a little.
+the shader; the pointer turns the view a little. A switch in the panel turns the camera down over the same sea
+(`examples/snell_deep.timeline.json`): thin, sharp blades fall into the deep and meet far below. Between two
+samples along a view ray the shader works out the light of the blades in closed form, so thin blades stay sharp
+instead of breaking into a fine hatch.
 `play` and `inspect` on a single shader of a timeline use that timeline's common code, text, style and data.
 
 **Data for a scene.** A timeline can carry a block of numbers computed offline:
@@ -526,9 +531,14 @@ finestra di Snell (48,6° attorno allo zenit), fuori la superficie fa da specchi
 concentrano il sole in lame di luce che tagliano l'acqua, con la neve marina che si accende quando ci passa
 dentro. `scripts/snell_sea.py` sceglie 28 onde d'acqua profonda dallo spettro di un mare di vento di costa
 (Donelan, Hamilton e Hui, ogni onda un numero intero di volte nel loop di 30 s) e le stesse nuvole di passaggio di
-komorebi; lo shader ne ricava rifrazione, assorbimento e le lame delle caustiche. Nella pagina
+komorebi; lo shader ne ricava rifrazione, assorbimento e le lame delle caustiche. Le onde si muovono a circa un
+terzo della velocità vera e la camera mette a fuoco l'acqua, non la superficie: a velocità piena le lame
+tremolavano su quasi tutto lo schermo due o tre volte al secondo, e questo può dare il mal di mare. Nella pagina
 (`examples/web/snell-live.js`) il cursore del vento cambia le onde corte con lo stesso spettro, e luce, altezza
-del sole e profondità vanno dritte allo shader; il puntatore gira un poco lo sguardo.
+del sole e profondità vanno dritte allo shader; il puntatore gira un poco lo sguardo. Un interruttore nel pannello
+gira la camera in giù sullo stesso mare (`examples/snell_deep.timeline.json`): lame sottili e nette scendono nel
+blu e si incontrano lontano, in basso. Fra due campioni lungo un raggio di vista lo shader calcola la luce delle
+lame in forma chiusa, così le lame sottili restano nette invece di sfaldarsi in una trama di righine.
 `play` e `inspect` su un singolo shader di una timeline usano common, testo, stile e dati di quella
 timeline.
 
